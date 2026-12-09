@@ -10,9 +10,9 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Amphi">
+<meta name="apple-mobile-web-app-title" content="TWEB appli">
 <!--/PWA-->
-<title>Amphi</title>
+<title>TWEB appli</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,650&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Instrument+Sans:wght@400;500;600;700&display=swap">
@@ -593,7 +593,7 @@ td.calc.lo{color:var(--red)}
 </style>
 </head>
 <body>
-<div id="root"><p style="padding:40px;font:16px system-ui">Chargement d’Amphi…</p></div>
+<div id="root"><p style="padding:40px;font:16px system-ui">Chargement de TWEB appli…</p></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script>window.AMPHI_OCR={lib:'tesseract.min.js',worker:'worker.min.js',core:'tesseract-core-lstm.wasm.js',lang:'.'};window.AMPHI_PPOCR={base:'./'}</script>
 <script>
@@ -1578,7 +1578,8 @@ C.anomalies = function (modId) {
 /* ---------- Statistiques simples ---------- */
 C.stats = function (vals) {
   const a = vals.filter(v => v != null).slice().sort((x, y) => x - y);
-  if (!a.length) return null;
+  // Aucune note (promotion sans notes, par exemple une liste réelle tout juste importée) : statistiques vides
+  if (!a.length) return { n: 0, moy: null, min: null, max: null, med: null, reussite: 0, vide: true };
   const med = a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
   return { n: a.length, moy: mean(a), min: a[0], max: a[a.length - 1], med, reussite: a.filter(v => v >= S().params.seuil).length / a.length };
 };
@@ -1613,7 +1614,7 @@ C.hash = function (s) {
    ========================================================================= */
 (function (A) {
 'use strict';
-const KEY = 'amphi.etat.v6', PREFS = 'amphi.prefs.v2', IMPORTS = 'amphi.imports.v1';
+const KEY = 'amphi.etat.v6', PREFS = 'amphi.prefs.v2', IMPORTS = 'amphi.imports.v1', REMPLACE = 'amphi.remplace.v1';
 const ls = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
@@ -1633,7 +1634,33 @@ A.savePrefs = () => ls.set(PREFS, A.prefs);
 A.imports = {
   liste() { return ls.get(IMPORTS) || []; },
   ajouter(etus) { const l = A.imports.liste(); etus.forEach(e => { if (!l.some(x => x.mat && x.mat === e.mat)) l.push(e); }); ls.set(IMPORTS, l); },
-  promo(id) { return A.S.etudiants.filter(e => e.promo === id && e.importe); }
+  promo(id) { return A.S.etudiants.filter(e => e.promo === id && e.importe); },
+  // Promotions où l'enseignant n'a gardé que sa liste (les étudiants d'exemple y sont retirés chaque jour)
+  remplacees() { return ls.get(REMPLACE) || []; },
+  marquer(pid) { const l = A.imports.remplacees(); if (!l.includes(pid)) { l.push(pid); ls.set(REMPLACE, l); } }
+};
+/* Retire les étudiants d'exemple d'une promotion (et tout ce qui les concerne : notes, plus, présences,
+   anonymat, justificatifs, réclamations, documents émis). Le compte étudiant de démonstration est relié
+   à l'étudiant importé qui porte le même nom, sinon au premier de la liste. */
+A.remplacerPromo = function (pid) {
+  const S = A.S, reels = S.etudiants.filter(e => e.promo === pid && e.importe);
+  if (!reels.length) return 0;
+  const ids = new Set(S.etudiants.filter(e => e.promo === pid && !e.importe).map(e => e.id));
+  if (!ids.size) return 0;
+  S.etudiants = S.etudiants.filter(e => !ids.has(e.id));
+  [S.notes, S.plus, S.presences].forEach(o => Object.values(o || {}).forEach(m => { if (m && typeof m === 'object') ids.forEach(id => { delete m[id]; }); }));
+  Object.values(S.anonymat || {}).forEach(a => ids.forEach(id => { const c = a.codes && a.codes[id]; if (c) { delete a.codes[id]; if (a.notes) delete a.notes[c]; a.ordre = (a.ordre || []).filter(x => x !== c); } }));
+  S.justificatifs = (S.justificatifs || []).filter(j => !ids.has(j.etu));
+  S.reclamations = (S.reclamations || []).filter(r => !ids.has(r.etu));
+  if (Array.isArray(S.emis)) S.emis = S.emis.filter(e => !ids.has(e.etu));
+  else Object.keys(S.emis || {}).forEach(k => { if (ids.has(S.emis[k].etu)) delete S.emis[k]; });
+  const mots = t => A.norm(t).split(/[^a-z]+/).filter(w => w.length > 2);
+  (S.users || []).forEach(u => {
+    if (!u.etu || !ids.has(u.etu)) return;
+    const mu = mots(u.nom), e = reels.find(r => mots(r.nom).some(w => mu.includes(w)) && mots(r.prenom).some(w => mu.some(x => w.startsWith(x) || x.startsWith(w)))) || reels.find(r => mots(r.nom).some(w => mu.includes(w))) || reels[0];
+    u.etu = e.id; u.titre = `${A.promoNom(pid).replace('télécommunications', 'télécoms')} · ${e.groupe}`;
+  });
+  return ids.size;
 };
 
 /* ---------- Chargement / sauvegarde ---------- */
@@ -1646,6 +1673,7 @@ A.store = {
     log.forEach(x => A.audit.push(x));
     // Les étudiants importés (listes réelles) sont gardés sur cet appareil, au-delà des données d'exemple du jour
     A.imports.liste().forEach(e => { if (!A.S.etudiants.some(x => x.id === e.id || (x.mat && x.mat === e.mat))) A.S.etudiants.push(e); });
+    A.imports.remplacees().forEach(pid => A.remplacerPromo(pid));
     A.store.persist();
   },
   _t: null,
@@ -1957,7 +1985,7 @@ function badges() {
 A.renderNav = function () {
   const me = A.me(), cur = A.current, b = badges();
   $('#cover').innerHTML = `
-    <div class="brand"><span class="mk">${A.ic('book')}</span><div><b>Amphi</b><small>${A.t('app.tag')}</small></div></div>
+    <div class="brand"><span class="mk">${A.ic('book')}</span><div><b>TWEB appli</b><small>${A.t('app.tag')}</small></div></div>
     <button class="whoami" id="whoami" aria-haspopup="menu"><span class="ava">${A.esc(me.nom.replace(/^(Dr|Pr|Mme) /, '').split(' ').map(x => x[0]).join('').slice(0, 2))}</span><span class="who"><b>${A.esc(me.nom)}</b><span>${me.role === 'admin' || me.role === 'chef' ? A.roleLib(me) : A.roleLib(me) + ' · ' + A.esc(me.titre)}</span></span>${A.ic('chev')}</button>
     <nav class="nav" aria-label="Navigation principale">${A.NAV.map(g => {
       const its = g.items.filter(([, , r]) => r.includes(me.role));
@@ -2054,7 +2082,7 @@ A.skinPicker = skinPicker;
 /* ---------- Installation comme application (PWA) ---------- */
 A.install = { prompt: null };
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); A.install.prompt = e; A.emit('installable'); });
-window.addEventListener('appinstalled', () => { A.install.prompt = null; A.toast('Amphi est installée sur cet appareil'); });
+window.addEventListener('appinstalled', () => { A.install.prompt = null; A.toast('TWEB appli est installée sur cet appareil'); });
 A.install.estInstallee = () => { try { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } };
 A.install.lancer = async function () {
   if (!A.install.prompt) return false;
@@ -2150,7 +2178,7 @@ A.route = function (force) {
   el.innerHTML = '';
   try { cleanup = A.V[vid].render(el) || null; } catch (e) { console.error(e); el.innerHTML = `<div class="callout red">${A.ic('alert')}<span>Erreur d’affichage : ${A.esc(e.message)}</span></div>`; }
   $('#page').scrollTop = 0;
-  document.title = A.t('nav.' + vid) + ' · Amphi';
+  document.title = A.t('nav.' + vid) + ' · TWEB appli';
 };
 A.refresh = () => A.route(true);
 /* En-tête standard d'une vue */
@@ -2158,7 +2186,7 @@ A.vh = (id, acts) => `<div class="vh"><div class="tt"><h1>${A.t('nav.' + id)}</h
 
 /* ---------- Écran de connexion ---------- */
 A.renderLogin = function () {
-  $('#root').innerHTML = `<div class="login"><div class="cv"><span class="mk" style="width:54px;height:54px;border-radius:12px;background:var(--bg);color:var(--cover);display:grid;place-items:center">${A.ic('book')}</span><h1>Amphi</h1><p>${A.t('app.tag')} : notes, absences, résultats et ressources du département, au même endroit.</p><p class="small"><b>${A.esc(A.S.universite.nom)}</b><br>${A.esc(A.S.faculte.nom)} · ${A.esc(A.S.departements[0].nom)} · ${A.S.annee}</p><div class="deco-wrap login-deco">${A.roseArt()}</div></div>
+  $('#root').innerHTML = `<div class="login"><div class="cv"><span class="mk" style="width:54px;height:54px;border-radius:12px;background:var(--bg);color:var(--cover);display:grid;place-items:center">${A.ic('book')}</span><h1>TWEB appli</h1><p>${A.t('app.tag')} : notes, absences, résultats et ressources du département, au même endroit.</p><p class="small"><b>${A.esc(A.S.universite.nom)}</b><br>${A.esc(A.S.faculte.nom)} · ${A.esc(A.S.departements[0].nom)} · ${A.S.annee}</p><div class="deco-wrap login-deco">${A.roseArt()}</div></div>
     <div class="pg"><h2 style="font-size:30px">${A.t('login.title')}</h2><p class="mute" style="margin-bottom:6px">${A.t('login.sub')}</p>${A.S.users.map(u => `<button class="acct" data-r="${u.role}"><span class="ava">${A.esc(u.nom.replace(/^(Dr|Pr|Mme) /, '').split(' ').map(x => x[0]).join(''))}</span><span><b>${A.esc(u.nom)}</b><span>${A.roleLib(u)} · ${A.esc(u.titre)}</span></span>${A.ic('right')}</button>`).join('')}
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:520px"><span class="hint">${A.t('top.style')} :</span>${A.SKINS.map(k => `<button class="btn sm ${A.prefs.skin === k.id ? 'pri' : ''}" data-lsk="${k.id}">${k.nom}</button>`).join('')}</div>
     <p class="hint" style="max-width:520px">Projet étudiant (module TWEB), données fictives. Les comptes de démonstration n’ont pas de mot de passe. Dans la version PHP, la connexion vérifie le mot de passe avec password_verify() et ouvre une session.</p></div></div>`;
@@ -2402,7 +2430,8 @@ function analyse(box, modId, cleanups) {
   const b = pts.reduce((a, p) => a + (p.x - mx) * (p.y - my), 0) / pts.reduce((a, p) => a + (p.x - mx) ** 2, 0);
   let titre;
   const diff = ecart.length > 1 ? ecart[ecart.length - 1].value - ecart[0].value : 0;
-  if (diff >= 2) titre = `Le groupe ${ecart[0].label} est ${A.f(diff, 1)} point${diff >= 2 ? 's' : ''} sous le groupe ${ecart[ecart.length - 1].label}`;
+  if (!st.n) titre = 'Pas encore de notes dans ce module';
+  else if (diff >= 2) titre = `Le groupe ${ecart[0].label} est ${A.f(diff, 1)} point${diff >= 2 ? 's' : ''} sous le groupe ${ecart[ecart.length - 1].label}`;
   else titre = `${pct(st.reussite)} des étudiants ont ${fin ? 'validé le module' : 'la moyenne de contrôle continu'}`;
   box.innerHTML = `<h2 style="font-size:24px;margin-bottom:4px">${A.esc(titre)}</h2><p class="hint" style="margin-bottom:16px">${A.esc(m.nom)} · ${A.esc(sem.libelle)} · ${fin ? 'moyenne finale du module' : 'moyenne de contrôle continu'} · ${st.n} étudiants · moyenne ${A.f(st.moy)}, médiane ${A.f(st.med)}</p>
     <div class="cols">
@@ -2592,6 +2621,22 @@ A.V.etudiants = { render(el) {
         <label class="field" style="min-width:110px"><span>Groupe</span><select class="inp" id="fg"></select></label>
       </div><div id="tbl"></div></div>
     </div>`;
+  // Une liste réelle a été importée mais les étudiants d'exemple sont encore là : proposer de ne garder que la liste
+  const mixtes = canImport ? promosVis.filter(p => A.imports.promo(p.id).length && A.S.etudiants.some(e => e.promo === p.id && !e.importe)) : [];
+  if (mixtes.length) {
+    const ban = document.createElement('div'); ban.className = 'callout amber'; ban.style.marginBottom = '14px';
+    ban.innerHTML = mixtes.map(p => { const n = A.imports.promo(p.id).length, d = A.S.etudiants.filter(e => e.promo === p.id && !e.importe).length;
+      return `<span style="flex:1">${A.ic('users')} <b>${A.esc(A.promoNom(p.id))}</b> : votre liste importée (${n} étudiants) est mélangée à ${d} étudiants d’exemple de l’application.</span><button class="btn sm pri" data-garder="${p.id}">Ne garder que ma liste</button>`; }).join('<br>');
+    const cols = el.querySelector('.cols'); cols.parentNode.insertBefore(ban, cols);
+    ban.querySelectorAll('[data-garder]').forEach(b => b.onclick = async () => {
+      const pid = b.dataset.garder, n = A.imports.promo(pid).length, d = A.S.etudiants.filter(e => e.promo === pid && !e.importe).length;
+      if (!await A.confirm('Ne garder que votre liste ?', `Les ${d} étudiants d’exemple de ${A.esc(A.promoNom(pid))} seront retirés, avec leurs notes, absences et réclamations d’exemple. Vos ${n} étudiants importés restent.`, 'Retirer les étudiants d’exemple')) return;
+      const k = A.remplacerPromo(pid); A.imports.marquer(pid);
+      A.audit.log('Étudiants d’exemple retirés', A.promoNom(pid), `${k} étudiants`, '', 'remplacés par la liste importée');
+      A.store.save('Étudiants d’exemple retirés'); A.toast(`${k} étudiants d’exemple retirés : ${A.promoNom(pid)} ne contient plus que votre liste`);
+      f.promo = pid; A.refresh();
+    });
+  }
   const tree = el.querySelector('#tree');
   tree.innerHTML = `<h3 style="margin-bottom:10px">Structure</h3><p class="small mute" style="margin-bottom:8px">${A.esc(A.S.faculte.nom)}</p>` + A.S.departements.map(d => {
     const specs = A.S.specialites.filter(s => s.dep === d.id);
@@ -2679,9 +2724,15 @@ function contexte(promo, defG) {
 }
 function controler(l, ctx) {
   const promo = ctx.promo;
-  l.err = []; l.auto = false; l.groupe = l.g0 || '';
+  l.err = []; l.avert = ''; l.auto = false; l.groupe = l.g0 || '';
   if (!l.groupe) { if (ctx.defG === 'auto') { l.groupe = promo.groupes.slice().sort((a, b) => ctx.compte[a] - ctx.compte[b])[0]; l.auto = true; } else l.groupe = ctx.defG; }
-  if (!l.mat) l.err.push('matricule manquant');
+  if (!l.mat) {
+    // Sans matricule (étudiant nouveau, liste écrite à la main) : accepté, à compléter ; le doublon se juge sur nom + prénom
+    l.avert = 'matricule à compléter';
+    const cle = A.norm(l.nom + ' ' + l.prenom);
+    if (A.S.etudiants.some(e => e.promo === promo.id && !e.mat && A.norm(e.nom + ' ' + e.prenom) === cle)) l.err.push('déjà inscrit');
+    else if (ctx.vus.has('#' + cle)) l.err.push('en double'); else ctx.vus.add('#' + cle);
+  }
   else if (A.S.etudiants.some(e => e.mat === l.mat)) l.err.push('déjà inscrit');
   else if (ctx.vus.has(l.mat)) l.err.push('matricule en double');
   if (l.mat) ctx.vus.add(l.mat);
@@ -2692,10 +2743,14 @@ function controler(l, ctx) {
   if (!l.err.length) ctx.compte[l.groupe] = (ctx.compte[l.groupe] || 0) + 1;
   return l;
 }
-function enregistrer(ok, promoId, source, rejetees) {
+function enregistrer(ok, promoId, source, rejetees, remplacer) {
   const nouveaux = ok.map((l, i) => ({ id: 'ET' + Date.now().toString(36) + i, mat: l.mat, nom: l.nom, prenom: l.prenom, sexe: '', promo: promoId, groupe: l.groupe, email: l.email || '', importe: true }));
   nouveaux.forEach(e => A.S.etudiants.push(e));
   A.imports.ajouter(nouveaux);
+  if (remplacer) {
+    const n = A.remplacerPromo(promoId); A.imports.marquer(promoId);
+    if (n) A.audit.log('Étudiants d’exemple retirés', A.promoNom(promoId), `${n} étudiants`, '', 'remplacés par la liste importée');
+  }
   A.audit.log('Import d’étudiants', A.promoNom(promoId), '', `${ok.length} étudiants`, `${source}${rejetees ? ` · ${rejetees} ligne(s) rejetée(s)` : ''}`);
   A.store.save(`Import de ${ok.length} étudiants`);
   A.toast(`${ok.length} étudiants importés dans ${A.promoNom(promoId)}`);
@@ -2728,6 +2783,7 @@ function importer(promos) {
       <label class="field c6"><span>Si le groupe n’est pas dans le fichier</span><select class="inp" id="idg"></select></label>
     </div>
     <label class="drop" id="idrop" style="margin-top:14px">${A.ic('upload')}<b>Choisir le fichier Excel</b><span>ou le glisser ici · formats .xlsx, .xls, .ods ou .csv</span><input class="sr" type="file" id="if" accept=".xlsx,.xls,.ods,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"></label>
+    <label style="display:flex;gap:10px;align-items:flex-start;margin-top:12px;cursor:pointer"><input type="checkbox" id="irempl" checked style="width:18px;height:18px;margin-top:2px;accent-color:var(--accent)"><span><b>Ne garder que cette liste</b> dans la promotion : les étudiants d’exemple de l’application sont retirés (avec leurs notes et absences d’exemple).</span></label>
     <div id="isrc" style="margin-top:10px"></div>
     <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Ou coller la liste copiée depuis Excel</summary>
       <textarea class="inp" id="it" style="min-height:120px;margin-top:8px;font-size:13.5px;font-family:ui-monospace,Menlo,monospace" placeholder="Sélectionnez les cellules dans Excel (avec la ligne des titres), copiez, puis collez ici."></textarea>
@@ -2782,7 +2838,7 @@ function analyse(root) {
   const ok = lignes.filter(l => !l.err.length).length;
   const cols = Object.keys(LIB).filter(k => m[k] != null).map(k => `${LIB[k]} (col. ${colL(m[k])})`);
   box.innerHTML = `<div class="callout ${ok === lignes.length && ok ? '' : 'amber'}">${A.ic(ok === lignes.length && ok ? 'check' : 'alert')}<span><b>${ok} étudiant${ok > 1 ? 's' : ''} prêt${ok > 1 ? 's' : ''} à importer</b> sur ${lignes.length} ligne${lignes.length > 1 ? 's' : ''}${ok < lignes.length ? ' ; les lignes en erreur seront ignorées' : ''}.<br><span class="small">Titres trouvés ligne ${d.i + 1} : ${A.esc(cols.join(' · '))}${m.groupe == null ? ` · groupe : ${defG === 'auto' ? 'réparti automatiquement' : defG}` : ''}</span></span></div>
-    <div class="scroll" style="margin-top:10px;max-height:340px;overflow:auto"><table class="tbl"><thead><tr><th class="n">Ligne</th><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Groupe</th><th>Contrôle</th></tr></thead><tbody>${lignes.slice(0, 300).map(l => `<tr><td class="n">${l.n}</td><td class="num" style="text-align:start">${A.esc(l.mat) || '—'}</td><td>${A.esc(l.nom.toUpperCase())}</td><td>${A.esc(l.prenom)}</td><td>${A.esc(l.groupe)}${l.auto ? ' <span class="mute small">auto</span>' : ''}</td><td>${l.err.length ? `<span class="pen" style="font-size:19px">${A.esc(l.err.join(' · '))}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`}</td></tr>`).join('')}</tbody></table></div>`;
+    <div class="scroll" style="margin-top:10px;max-height:340px;overflow:auto"><table class="tbl"><thead><tr><th class="n">Ligne</th><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Groupe</th><th>Contrôle</th></tr></thead><tbody>${lignes.slice(0, 300).map(l => `<tr><td class="n">${l.n}</td><td class="num" style="text-align:start">${A.esc(l.mat) || '—'}</td><td>${A.esc(l.nom.toUpperCase())}</td><td>${A.esc(l.prenom)}</td><td>${A.esc(l.groupe)}${l.auto ? ' <span class="mute small">auto</span>' : ''}</td><td>${l.err.length ? `<span class="pen" style="font-size:19px">${A.esc(l.err.join(' · '))}</span>` : l.avert ? `<span class="tag amber">${A.esc(l.avert)}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function valider(root) {
   if (!src) { A.toast('Choisissez d’abord un fichier', 'red'); return false; }
@@ -2790,7 +2846,8 @@ function valider(root) {
   const promo = root.querySelector('#ip').value;
   const ok = lignes.filter(l => !l.err.length);
   if (!ok.length) { A.toast('Aucune ligne valide à importer', 'red'); return false; }
-  enregistrer(ok, promo, src.nom, lignes.length - ok.length);
+  const r = root.querySelector('#irempl');
+  enregistrer(ok, promo, src.nom, lignes.length - ok.length, !!(r && r.checked));
 }
 
 /* ---------- Export Excel (.xlsx) ----------
@@ -2821,7 +2878,7 @@ A.exporterExcel = async function (aoa, fichier, feuille) {
       la photo ne quitte pas l'appareil.
    3. Le tableau reconnu s'affiche, modifiable ligne par ligne, avec le même
       contrôle que l'import Excel.
-   4. On l'exporte en Excel ou on l'importe dans Amphi.
+   4. On l'exporte en Excel ou on l'importe dans l'appli.
    ========================================================================= */
 (function (A) {
 'use strict';
@@ -3179,8 +3236,9 @@ function comparerListe(out, ref) {
     ui.add(i); uj.add(j); n++;
     const l = out[i], s = R[j].s, autre = (meilleurs[i].find(([, k]) => k !== j) || [0])[0], sur = v >= 0.7 && v - autre >= 0.15;
     l.nom = s.nom; l.prenom = A._liste.titre(s.prenom); l.mat = s.mat; l.trouve = true;
-    if (!l.g0) l.g0 = s.groupe;
     l.doute = l.doute.filter(d => d === 'g'); if (!sur) l.doute.push('nom', 'prenom');
+    // Groupe : celui écrit sur la feuille ; s'il diffère de la liste (ou s'il est illisible), la case est à vérifier
+    if (!l.g0) l.g0 = s.groupe; else if (s.groupe && l.g0 !== s.groupe && !l.doute.includes('g')) l.doute.push('g');
   });
   return n;
 }
@@ -3344,7 +3402,7 @@ A.lireLignesTexte = function (texte) {
   return avec >= 3 && avec >= out.length / 2 ? out.filter(r => r.mat) : out;
 };
 
-/* Lecture d'une liste écrite à la main par l'IA Claude (seulement dans la version Claude d'Amphi,
+/* Lecture d'une liste écrite à la main par l'IA Claude (seulement dans la version Claude de l'appli,
    où la page peut demander à Claude de lire une image). La photo est réduite à 2000 px. */
 function reduire(file, max) {
   return new Promise((res, rej) => {
@@ -3433,7 +3491,7 @@ A.photoListe = function (promos) {
         // Liste sans matricule (feuille écrite à la main) : le fichier a seulement Nom, Prénom, Groupe
         A.exporterExcel([(avecMat ? ['Matricule'] : []).concat(['Nom', 'Prénom', 'Groupe'])].concat(pleines.map(l => (avecMat ? [l.mat] : []).concat([l.nom.toUpperCase(), l.prenom, l.g0 || gDef]))), `liste-${root.querySelector('#pp').value}.xlsx`, 'Liste');
         return false; } },
-      { label: 'Importer dans Amphi', cls: 'pri', ic: 'check', onClick: (c, root) => {
+      { label: 'Importer dans l’appli', cls: 'pri', ic: 'check', onClick: (c, root) => {
         if (!lignes.length) { A.toast('Prenez d’abord la photo de la liste', 'red'); return false; }
         lire(root); verifier(root);
         const ok = lignes.filter(l => !l.err.length);
@@ -3547,7 +3605,7 @@ A.photoListe = function (promos) {
   }
   function bilan() {
     const n = lignes.length, ok = lignes.filter(l => !l.err.length).length, nd = lignes.reduce((t, l) => t + ((l.doute || []).length), 0), pl = k => k > 1 ? 's' : '';
-    return `${n} ligne${pl(n)} ${source === 'ia' ? `lue${pl(n)} par l’IA` : `reconnue${pl(n)}`}, ${ok} prête${pl(ok)} pour Amphi${nd ? `, ${nd} case${pl(nd)} à vérifier` : ''}.`;
+    return `${n} ligne${pl(n)} ${source === 'ia' ? `lue${pl(n)} par l’IA` : `reconnue${pl(n)}`}, ${ok} prête${pl(ok)} pour l’appli${nd ? `, ${nd} case${pl(nd)} à vérifier` : ''}.`;
   }
   function majStatuts(mb) {
     verifier(mb);
@@ -3563,9 +3621,8 @@ A.photoListe = function (promos) {
   function controle(l) {
     if (!l.nom && !l.prenom && !l.mat) return '<span class="hint" style="margin:0">à remplir</span>';
     if (l.trouve && A.S.etudiants.some(e => e.mat === l.mat)) return `<span class="tag blue">${A.ic('check')}dans la liste</span>`;
-    const tous = lignes.every(x => !x.mat), err = tous ? l.err.filter(e => e !== 'matricule manquant') : l.err;
-    if (err.length) return `<span class="pen" style="font-size:18px">${A.esc(err.join(' · '))}</span>`;
-    return l.err.length ? `<span class="tag">sans matricule</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;
+    if (l.err.length) return `<span class="pen" style="font-size:18px">${A.esc(l.err.join(' · '))}</span>`;
+    return l.avert ? `<span class="tag">sans matricule</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;
   }
   function champ(l, k, val, attrs) { return `<input class="inp${(l.doute || []).includes(k) ? ' doute' : ''}" data-k="${k}" value="${A.esc(val)}" ${attrs}${(l.doute || []).includes(k) ? ' title="À vérifier sur la photo"' : ''}>`; }
   function corps() {
@@ -3578,7 +3635,7 @@ A.photoListe = function (promos) {
     const entete = source === 'manuel' ? `<b>Recopiez la liste en regardant la photo.</b> Entrée passe à la ligne suivante.`
       : `<b>${bilan()}</b> ${nd ? 'Les cases en orange sont celles où la lecture hésite : comparez-les avec la photo.' : 'Comparez avec la photo : la lecture automatique peut se tromper sur une lettre ou un chiffre.'}`;
     const sansMat = lignes.length && lignes.every(l => !l.mat) && source !== 'manuel' && !lignes.some(l => l.img)
-      ? `<p class="hint" style="margin:8px 0 0">Pas de matricule sur cette liste : l’export Excel marche tel quel ; pour l’importer dans Amphi, ajoutez les matricules.</p>` : '';
+      ? `<p class="hint" style="margin:8px 0 0">Pas de matricule sur cette liste : l’export Excel marche tel quel, et les étudiants peuvent être importés sans matricule (à compléter plus tard).</p>` : '';
     const bandes = lignes.some(l => l.img);
     res.innerHTML = bandes ? `
       <details style="margin-bottom:10px"><summary style="cursor:pointer;font-size:13.5px">Voir la photo entière</summary><div id="pzoom" style="max-height:520px;overflow:auto;margin-top:8px;border:1px solid var(--line);border-radius:10px"><img src="${photoUrl}" alt="Photo de la liste" style="width:100%;display:block"></div></details>
@@ -3684,7 +3741,7 @@ A.V.notes = { render(el) {
       else if (c.k === 'cc') vals = etus.map(x => C.module(m.id, x.id).cc);
       else if (c.k === 'moy') vals = etus.map(x => C.module(m.id, x.id).moy);
       else { td.textContent = ''; return; }
-      const s = C.stats(vals); td.textContent = s ? A.f(s.moy) : '—';
+      const s = C.stats(vals); td.textContent = s.n ? A.f(s.moy) : '—';
       if (s) td.title = `${s.n} notes · médiane ${A.f(s.med)} · min ${A.f(s.min)} · max ${A.f(s.max)} · ${Math.round(s.reussite * 100)} % ≥ ${p.seuil}`;
     });
   }
@@ -4637,7 +4694,7 @@ A.V.parametres = { render(el) {
     <div class="c5"><div class="panel plain"><h3 style="margin-bottom:12px">Préférences</h3>
       <div class="field" style="margin-bottom:14px"><span>${A.t('top.lang')}</span><div class="seg" id="lg">${[['fr', 'Français'], ['en', 'English'], ['ar', 'العربية']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${A.prefs.lang === k}">${l}</button>`).join('')}</div><span class="hint">Prototype : menus, titres et boutons sont traduits ; l’arabe s’affiche de droite à gauche.</span></div>
       <div class="field"><span>Thème</span><div class="seg" id="th">${[['light', A.t('top.light')], ['dark', A.t('top.dark')]].map(([k, l]) => `<button data-v="${k}" aria-pressed="${(A.isDark() ? 'dark' : 'light') === k}">${l}</button>`).join('')}</div></div></div>
-      <div class="panel plain" style="margin-top:18px"><h3 style="margin-bottom:8px">Installer sur le téléphone</h3>${A.install.estInstallee() ? `<p class="hint">${A.ic('check')} Amphi est déjà installée sur cet appareil.</p>` : A.install.prompt ? `<p class="hint" style="margin-bottom:10px">Amphi s’ajoute à l’écran d’accueil comme une vraie application, et fonctionne même sans réseau.</p><button class="btn pri" id="inst">${A.ic('upload')}Installer l’application</button>` : `<ul style="margin:0;padding-inline-start:18px;line-height:1.7;font-size:14.5px"><li><b>Android (Chrome)</b> : menu ⋮ puis « Installer l’application » ou « Ajouter à l’écran d’accueil ».</li><li><b>iPhone (Safari)</b> : bouton Partager puis « Sur l’écran d’accueil ».</li></ul><p class="hint" style="margin-top:8px">L’installation complète, avec le mode hors-ligne, demande que l’application soit hébergée en https (par exemple sur GitHub Pages).</p>`}</div>
+      <div class="panel plain" style="margin-top:18px"><h3 style="margin-bottom:8px">Installer sur le téléphone</h3>${A.install.estInstallee() ? `<p class="hint">${A.ic('check')} TWEB appli est déjà installée sur cet appareil.</p>` : A.install.prompt ? `<p class="hint" style="margin-bottom:10px">TWEB appli s’ajoute à l’écran d’accueil comme une vraie application, et fonctionne même sans réseau.</p><button class="btn pri" id="inst">${A.ic('upload')}Installer l’application</button>` : `<ul style="margin:0;padding-inline-start:18px;line-height:1.7;font-size:14.5px"><li><b>Android (Chrome)</b> : menu ⋮ puis « Installer l’application » ou « Ajouter à l’écran d’accueil ».</li><li><b>iPhone (Safari)</b> : bouton Partager puis « Sur l’écran d’accueil ».</li></ul><p class="hint" style="margin-top:8px">L’installation complète, avec le mode hors-ligne, demande que l’application soit hébergée en https (par exemple sur GitHub Pages).</p>`}</div>
       <div class="panel plain" style="margin-top:18px"><h3 style="margin-bottom:8px">Données de démonstration</h3><p class="hint" style="margin-bottom:10px">Vos modifications sont gardées dans ce navigateur. Les données fictives sont recalculées autour de la date du jour.</p><button class="btn" id="reset">${A.ic('undo')}Réinitialiser la démo</button></div>
       <details class="panel" style="margin-top:18px"><summary style="cursor:pointer;font-weight:600">Architecture de la version PHP / MySQL</summary><div style="margin-top:10px;font-size:14px;line-height:1.6">
         <p><b>Tables :</b> facultes, departements, specialites, promotions, groupes, etudiants, enseignants, utilisateurs, semestres, unites, modules, evaluations, notes, plus, seances, presences, justificatifs, documents, reclamations, documents_emis, audit, notifications, parametres.</p>

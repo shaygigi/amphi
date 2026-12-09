@@ -1,6 +1,6 @@
 {
-  "name": "Amphi — Gestion pédagogique",
-  "short_name": "Amphi",
+  "name": "TWEB appli — Gestion pédagogique",
+  "short_name": "TWEB appli",
   "description": "Notes, absences, résultats et ressources du Département d’électronique — projet étudiant, Université Saad Dahlab Blida 1.",
   "lang": "fr",
   "start_url": "./index.html",

@@ -6,7 +6,7 @@
    une nouvelle version mise sur GitHub apparaît donc tout de suite. Sans réseau,
    c'est la copie gardée en mémoire qui s'ouvre. Changer VERSION à chaque mise à jour.
    ========================================================================= */
-const VERSION = 'amphi-v10';
+const VERSION = 'amphi-v12';
 const FICHIERS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

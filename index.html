@@ -3392,6 +3392,8 @@ A.photoListe = function (promos) {
       doutesLecteur(lignes, data.words);
       // Peu de lignes ou lecture très hésitante : c'est sans doute une liste écrite à la main
       const main = lignes.length < 3 || (data.confidence || 0) < 55;
+      // Sur cette version (sans IA en ligne), une liste écrite à la main passe directement au lecteur d'écriture
+      if (main && !A.ia) { choisirMode(mb, 'main'); return analyserPhoto(mb, file); }
       st.innerHTML = !main ? '' : `<div class="callout amber">${A.ic('alert')}<span style="flex:1">Cette liste semble <b>écrite à la main</b> : le lecteur de cet appareil ne lit bien que les listes imprimées.
         <button class="btn sm" id="pvers" style="margin-top:8px">${A.ia ? 'Relire avec l’IA (écriture à la main)' : 'Passer en mode « Écrite à la main »'}</button></span></div>`;
       const bv = st.querySelector('#pvers'); if (bv) bv.onclick = () => { choisirMode(mb, 'main'); analyserPhoto(mb, file); };

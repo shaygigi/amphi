@@ -2949,8 +2949,37 @@ A._ocrPreparer = preparer; // pour les tests
    téléchargés une seule fois puis gardés par l'application. 1) détection des mots (carte de probabilité DB),
    2) reconnaissance de chaque mot (CTC), limitée aux lettres latines, chiffres et ponctuation des noms,
    3) chaque mot est rangé sur sa ligne de la feuille, 4) la ligne est découpée en nom, prénom, groupe. */
-const PP = Object.assign({ base: 'js/vendor/ppocr/', ort: 'ort.wasm.min.js', det: 'det.ort', rec: 'rec.onnx', dict: 'dict.txt' }, window.AMPHI_PPOCR || {});
-let ppPret = null;
+const PP = Object.assign({ base: 'js/vendor/ppocr/', ort: 'ort.wasm.min.js', det: 'det.ort', rec: 'rec.onnx', dict: 'dict.txt', prenoms: 'prenoms.txt', noms: 'noms.txt' }, window.AMPHI_PPOCR || {});
+let ppPret = null, PRENOMS = new Map(), NOMS = new Map();
+const sansAccent = w => String(w || '').normalize('NFD').replace(/[^A-Za-z]/g, '').toLowerCase();
+// Distance d'édition (Levenshtein), arrêtée dès qu'elle dépasse max
+function distance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let p = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const q = [i]; let mini = i;
+    for (let j = 1; j <= b.length; j++) { q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (q[j] < mini) mini = q[j]; }
+    if (mini > max) return max + 1; p = q;
+  }
+  return p[b.length];
+}
+// Probabilité (log) qu'une suite de frames CTC dise « mot » : algorithme « forward », lettres sans tenir compte de la casse
+function ctcLog(M, T, mot) {
+  const L = mot.length, S = 2 * L + 1, ext = new Int32Array(S), NEG = -1e30, lae = (x, y) => x < y ? y + Math.log1p(Math.exp(x - y)) : x + Math.log1p(Math.exp(y - x));
+  for (let i = 0; i < L; i++) ext[2 * i + 1] = mot.charCodeAt(i) - 96;
+  let a = new Float64Array(S).fill(NEG); a[0] = M[0]; if (S > 1) a[1] = M[ext[1]];
+  for (let t = 1; t < T; t++) {
+    const n = new Float64Array(S), r = t * 27;
+    for (let k = 0; k < S; k++) {
+      let v = a[k];
+      if (k >= 1) v = lae(v, a[k - 1]);
+      if (k >= 2 && ext[k] !== 0 && ext[k] !== ext[k - 2]) v = lae(v, a[k - 2]);
+      n[k] = v + M[r + ext[k]];
+    }
+    a = n;
+  }
+  return S > 1 ? lae(a[S - 1], a[S - 2]) : a[0];
+}
 function script(src) {
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('fichiers du lecteur introuvables')); document.head.appendChild(s); });
 }
@@ -2975,7 +3004,16 @@ function chargerPP(progres) {
     const chars = ['<blank>'].concat(lignes.slice(1).map(l => l.replace(/\r$/, '')), [' ']);
     // Seuls les caractères possibles dans un nom sont gardés (pas d'idéogrammes, de symboles…)
     const permis = [0]; chars.forEach((c, i) => { if (i && (c === ' ' || (c.length === 1 && (/[()\-.,'0-9]/.test(c) || /^[a-z]$/i.test(c.normalize('NFD')[0]))))) permis.push(i); });
-    return { ort, det, rec, chars, permis };
+    // Lettre (1 à 26) de chaque caractère, accents et casse confondus, pour la correction par les prénoms
+    const lettre = new Int8Array(chars.length);
+    permis.forEach(i => { const c = chars[i]; if (i && c.length === 1) { const b = c.normalize('NFD')[0].toLowerCase(); if (b >= 'a' && b <= 'z') lettre[i] = b.charCodeAt(0) - 96; } });
+    try {
+      const txt = await fetch(abs(PP.base + PP.prenoms)).then(x => x.ok ? x.text() : '');
+      txt.split(/\s+/).filter(Boolean).forEach(w => { const k = sansAccent(w); if (k.length >= 3 && !PRENOMS.has(k)) PRENOMS.set(k, w); });
+      const tn = await fetch(abs(PP.base + PP.noms)).then(x => x.ok ? x.text() : '');
+      tn.split(/\s+/).filter(Boolean).forEach(w => { const k = sansAccent(w); if (k.length >= 4 && !NOMS.has(k)) NOMS.set(k, w); });
+    } catch (e) { /* sans listes, la lecture brute reste */ }
+    return { ort, det, rec, chars, permis, lettre };
   })();
   ppPret.catch(() => { ppPret = null; });
   return ppPret;
@@ -3013,13 +3051,36 @@ async function ppLire(P, src, b) {
   // Ordre des couleurs B, V, R : celui de l'entraînement des modèles PaddleOCR (images lues par OpenCV)
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) f[k * n + i] = (px[i * 4 + 2 - k] / 255 - 0.5) / 0.5;
   const out = (await P.rec.run({ [P.rec.inputNames[0]]: new P.ort.Tensor('float32', f, [1, 3, nh, nw]) }))[P.rec.outputNames[0]];
-  const [, T, C] = out.dims, o = out.data; let t = '', prev = 0, som = 0, nb = 0;
+  const [, T, C] = out.dims, o = out.data; let t = '', prev = 0, som = 0, nb = 0, cur = null;
+  const toks = [], M = new Float64Array(T * 27);
   for (let i = 0; i < T; i++) {
     let bi = 0, bv = -1; for (const j of P.permis) { if (j >= C) break; const v = o[i * C + j]; if (v > bv) { bv = v; bi = j; } }
-    if (bi !== 0 && bi !== prev) { t += P.chars[bi] || ''; som += bv; nb++; }
+    // ligne de la matrice : blanc + 26 lettres (somme des variantes majuscule, minuscule, accentuée)
+    const r = i * 27, acc = new Float64Array(27); acc[0] = o[i * C];
+    for (const j of P.permis) { if (j >= C) break; const l = P.lettre[j]; if (l) acc[l] += o[i * C + j]; }
+    for (let k = 0; k < 27; k++) M[r + k] = Math.log(Math.max(acc[k], 1e-12));
+    if (bi !== 0 && bi !== prev) {
+      const ch = P.chars[bi] || ''; t += ch; som += bv; nb++;
+      if (ch === ' ') cur = null; else { if (!cur) { cur = { s: '', t0: i, t1: i }; toks.push(cur); } cur.s += ch; cur.t1 = i; }
+    }
     prev = bi;
   }
-  return { t, c: nb ? som / nb : 0 };
+  // Correction par les listes de prénoms et de noms courants : on garde le mot connu s'il est presque aussi probable
+  // que la lecture brute (selon le modèle lui-même) et proche par l'orthographe. Les noms, plus variés, ont une règle plus stricte.
+  const corriger = (k, j, liste, strict) => {
+    const mot = sansAccent(k.s); if (mot.length < 3) return null;
+    if (liste.has(mot)) return liste.get(mot);
+    const tol1 = Math.max(1, Math.round(mot.length * 0.34)), tol2 = strict ? tol1 : Math.ceil(mot.length / 2), cands = [];
+    for (const [cle, w] of liste) { if (Math.abs(cle.length - mot.length) > 2) continue; const d = distance(mot, cle, tol2); if (d <= tol2) cands.push([cle, w, d]); }
+    if (!cands.length) return null;
+    const a = j === 0 ? 0 : ((toks[j - 1].t1 + k.t0) >> 1) + 1, b = j === toks.length - 1 ? T - 1 : (k.t1 + toks[j + 1].t0) >> 1;
+    const Ms = M.subarray(a * 27, (b + 1) * 27), Ts = b - a + 1, g = ctcLog(Ms, Ts, mot);
+    let best = null;
+    cands.forEach(([cle, w, d]) => { const sc = ctcLog(Ms, Ts, cle), ecart = g - sc; const ok = strict ? (d <= tol1 && ecart <= 4) : ((d <= tol1 && ecart <= 6) || (ecart <= 1.5 && d <= tol2)); if (ok && (!best || sc > best.sc)) best = { w, sc }; });
+    return best ? best.w : null;
+  };
+  toks.forEach((k, j) => { if (PRENOMS.size) k.lex = corriger(k, j, PRENOMS, false); if (NOMS.size) k.lexNom = corriger(k, j, NOMS, true); });
+  return { t, c: nb ? som / nb : 0, toks };
 }
 /* Une ligne lue (mots dans l'ordre) -> nom, prénom, groupe, cases douteuses */
 const MOTS_TITRE = /^(td|tp|php|liste|groupe|nom|noms|prenom|prénom|prenoms|date|signature|module|section|emargement|émargement|cours|examen)$/i;
@@ -3052,11 +3113,31 @@ function decouperLigne(mots, gx) {
   } else gDoute = true;
   const noms = toks.map(t => t.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'-]/g, '').replace(/^['-]+|['-]+$/g, '')).filter(t => t.length >= 2);
   if (!noms.length || noms.every(t => MOTS_TITRE.test(t)) || noms.join('').length < 3) return null;
-  // Un nom de famille ne fait pas 2 lettres : « RE KAB » est un seul mot coupé en deux
-  if (noms.length > 2 && noms[0].length <= 2) noms.splice(0, 2, noms[0] + noms[1]);
+  // Un nom de famille ne fait pas 2 ou 3 lettres : « RE KAB », « Mou HovB » sont un seul mot coupé en deux
+  let fusion = false;
+  if (noms.length > 2 && noms[0].length <= 3 && !PRENOMS.has(sansAccent(noms[1]))) { noms.splice(0, 2, noms[0] + noms[1]); fusion = true; }
+  // Bribe du numéro collée au nom (« MuBouziane ») : on la retire si le reste est un nom connu
+  { const m = noms[0].match(/^[A-Za-z]{1,2}([A-Z][a-zA-Z]{3,})$/); if (m && NOMS.has(sansAccent(m[1]))) noms[0] = m[1]; }
+  { const cn = new Map(); mots.forEach(m => (m.toks || []).forEach(k => { if (k.lexNom) cn.set(sansAccent(k.s), k.lexNom); }));
+    const k0 = sansAccent(noms[0]), v = cn.get(k0) || NOMS.get(k0) || [...cn.entries()].find(([c]) => c.endsWith(k0) && c.length - k0.length <= 2)?.[1];
+    if (v) noms[0] = v;
+    else if (fusion && k0.length >= 6) { const p = [...NOMS.keys()].find(c => Math.abs(c.length - k0.length) <= 1 && distance(k0, c, 1) <= 1); if (p) noms[0] = NOMS.get(p); } }
+  // Prénoms : correction par la liste (« Imesse » -> Inesse, « Wesrine » -> Nesrine), et mots coupés (« Abde Nnour » -> Abdennour)
+  const corr = new Map(); mots.forEach(m => (m.toks || []).forEach(k => { if (k.lex) corr.set(sansAccent(k.s), k.lex); }));
+  let connus = 0;
+  for (let i = 1; i < noms.length; i++) {
+    const k = sansAccent(noms[i]);
+    if (i + 1 < noms.length) {
+      const jo = k + sansAccent(noms[i + 1]);
+      const vu = [...PRENOMS.keys()].find(c => c.length >= 6 && Math.abs(c.length - jo.length) <= 1 && distance(jo, c, 1) <= 1);
+      if (vu && !PRENOMS.has(k)) { noms.splice(i, 2, PRENOMS.get(vu)); connus++; continue; }
+    }
+    const v = corr.get(k) || PRENOMS.get(k) || [...corr.entries()].find(([c]) => c.startsWith(k) && c.length - k.length <= 2)?.[1];
+    if (v) { noms[i] = v; connus++; }
+  }
   const conf = Math.min(...mots.map(m => m.c)), doute = [], L = A._liste;
   if (conf < 0.8 || noms[0].length < 3) doute.push('nom');
-  if (noms.length < 2 || conf < 0.8) doute.push('prenom');
+  if (noms.length < 2 || (conf < 0.8 && connus < noms.length - 1)) doute.push('prenom');
   if (gDoute || !g0) doute.push('g');
   return { nom: L.titre(noms[0]), prenom: L.titre(noms.slice(1).join(' ')), g0, doute };
 }

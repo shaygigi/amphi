@@ -1613,7 +1613,7 @@ C.hash = function (s) {
    ========================================================================= */
 (function (A) {
 'use strict';
-const KEY = 'amphi.etat.v6', PREFS = 'amphi.prefs.v2';
+const KEY = 'amphi.etat.v6', PREFS = 'amphi.prefs.v2', IMPORTS = 'amphi.imports.v1';
 const ls = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
@@ -1629,6 +1629,13 @@ A.emit = (ev, data) => (handlers[ev] || []).forEach(fn => { try { fn(data); } ca
 A.prefs = Object.assign({ lang: 'fr', theme: '', role: 'enseignant', skin: 'roses' }, ls.get(PREFS) || {});
 A.savePrefs = () => ls.set(PREFS, A.prefs);
 
+/* ---------- Listes d'étudiants importées : gardées sur cet appareil seulement ---------- */
+A.imports = {
+  liste() { return ls.get(IMPORTS) || []; },
+  ajouter(etus) { const l = A.imports.liste(); etus.forEach(e => { if (!l.some(x => x.mat && x.mat === e.mat)) l.push(e); }); ls.set(IMPORTS, l); },
+  promo(id) { return A.S.etudiants.filter(e => e.promo === id && e.importe); }
+};
+
 /* ---------- Chargement / sauvegarde ---------- */
 A.store = {
   init() {
@@ -1637,6 +1644,8 @@ A.store = {
     A.S = A.seed();
     const log = A.S._seedLog; delete A.S._seedLog;
     log.forEach(x => A.audit.push(x));
+    // Les étudiants importés (listes réelles) sont gardés sur cet appareil, au-delà des données d'exemple du jour
+    A.imports.liste().forEach(e => { if (!A.S.etudiants.some(x => x.id === e.id || (x.mat && x.mat === e.mat))) A.S.etudiants.push(e); });
     A.store.persist();
   },
   _t: null,
@@ -2684,7 +2693,9 @@ function controler(l, ctx) {
   return l;
 }
 function enregistrer(ok, promoId, source, rejetees) {
-  ok.forEach((l, i) => { A.S.etudiants.push({ id: 'ET' + Date.now().toString(36) + i, mat: l.mat, nom: l.nom, prenom: l.prenom, sexe: '', promo: promoId, groupe: l.groupe, email: l.email || '' }); });
+  const nouveaux = ok.map((l, i) => ({ id: 'ET' + Date.now().toString(36) + i, mat: l.mat, nom: l.nom, prenom: l.prenom, sexe: '', promo: promoId, groupe: l.groupe, email: l.email || '', importe: true }));
+  nouveaux.forEach(e => A.S.etudiants.push(e));
+  A.imports.ajouter(nouveaux);
   A.audit.log('Import d’étudiants', A.promoNom(promoId), '', `${ok.length} étudiants`, `${source}${rejetees ? ` · ${rejetees} ligne(s) rejetée(s)` : ''}`);
   A.store.save(`Import de ${ok.length} étudiants`);
   A.toast(`${ok.length} étudiants importés dans ${A.promoNom(promoId)}`);
@@ -3143,7 +3154,38 @@ function decouperLigne(mots, gx) {
 }
 A._decouperLigne = decouperLigne; // pour les tests
 A._pp = { chargerPP: () => chargerPP(), ppDetecter, ppLire, reperer, preparer };
-async function lireManuscrit(file, etat) {
+/* Comparaison à la liste importée de la promotion : chaque ligne lue est rapprochée de l'étudiant le plus proche
+   (nom + prénom, sans accents ; prénoms secondaires facultatifs), chaque étudiant une seule fois, les meilleures
+   correspondances d'abord. Le nom, le prénom et le matricule viennent alors de la liste ; le groupe écrit sur la
+   feuille est gardé (il peut avoir changé depuis la liste). */
+function comparerListe(out, ref) {
+  if (!ref.length || !out.length) return 0;
+  const sim = (a, b) => { const m = Math.max(a.length, b.length, 1); return 1 - distance(a, b, m) / m; };
+  const R = ref.map(s => { const pr = String(s.prenom || '').split(/\s+/).filter(Boolean); return { s, n: sansAccent(s.nom), p: sansAccent(s.prenom), p1: sansAccent(pr[0] || ''), np: sansAccent(s.nom + s.prenom), np1: sansAccent(s.nom + (pr[0] || '')) }; });
+  const paires = [], meilleurs = [];
+  out.forEach((l, i) => {
+    const vars = [[l.nomLu || l.nom, l.prenomLu || l.prenom], [l.nom, l.prenom]];
+    const sc = R.map((r, j) => {
+      let v = 0;
+      vars.forEach(([n, p]) => { const a = sansAccent(n + p), sn = sim(sansAccent(n), r.n), sp = p ? Math.max(sim(sansAccent(p), r.p), sim(sansAccent(p), r.p1)) : 0; v = Math.max(v, sim(a, r.np), sim(a, r.np1), 0.55 * sn + 0.45 * sp); });
+      return [v, j];
+    }).sort((a, b) => b[0] - a[0]);
+    meilleurs[i] = sc; sc.slice(0, 5).forEach(([v, j]) => paires.push([v, i, j]));
+  });
+  paires.sort((a, b) => b[0] - a[0]);
+  const ui = new Set(), uj = new Set(); let n = 0;
+  paires.forEach(([v, i, j]) => {
+    if (v < 0.5 || ui.has(i) || uj.has(j)) return;
+    ui.add(i); uj.add(j); n++;
+    const l = out[i], s = R[j].s, autre = (meilleurs[i].find(([, k]) => k !== j) || [0])[0], sur = v >= 0.7 && v - autre >= 0.15;
+    l.nom = s.nom; l.prenom = A._liste.titre(s.prenom); l.mat = s.mat; l.trouve = true;
+    if (!l.g0) l.g0 = s.groupe;
+    l.doute = l.doute.filter(d => d === 'g'); if (!sur) l.doute.push('nom', 'prenom');
+  });
+  return n;
+}
+A._comparerListe = comparerListe; // pour les tests
+async function lireManuscrit(file, etat, ref) {
   const prep = await preparer(file), rep = reperer(prep); if (!rep) return { lignes: [], bandes: [] };
   const P = await chargerPP(p => etat('Téléchargement du lecteur d’écriture (une seule fois, environ 36 Mo)…', 0.1 + p * 0.4));
   etat('Repérage des mots sur la feuille…', 0.52);
@@ -3166,7 +3208,7 @@ async function lireManuscrit(file, etat) {
   parLigne.forEach((l, i) => {
     l.sort((a, b) => a.x0 - b.x0);
     const r = decouperLigne(l.filter(b => b.t.trim()), gx);
-    if (r) out.push(Object.assign(r, { mat: '', img: imgs[i] }));
+    if (r) out.push(Object.assign(r, { mat: '', img: imgs[i], nomLu: r.nom, prenomLu: r.prenom }));
   });
   // Groupe illisible entre deux lignes du même groupe : on propose ce groupe (case laissée en orange)
   out.forEach((r, i) => {
@@ -3174,6 +3216,7 @@ async function lireManuscrit(file, etat) {
     let a = i - 1, b = i + 1; while (a >= 0 && !out[a].g0) a--; while (b < out.length && !out[b].g0) b++;
     if (a >= 0 && b < out.length && out[a].g0 === out[b].g0) r.g0 = out[a].g0;
   });
+  out.trouves = comparerListe(out, ref || []);
   return out;
 }
 A._bandeaux = p => bandeaux(p);
@@ -3365,7 +3408,7 @@ A.photoListe = function (promos) {
   const conseil = () => mode === 'imprimee'
     ? 'Pour une bonne lecture : photo nette et bien éclairée, prise bien en face, la liste remplissant l’image. La photo est lue sur cet appareil et n’est envoyée nulle part.'
     : A.ia ? 'L’écriture à la main est lue par l’IA Claude : la photo lui est envoyée pour la lecture (20 à 40 secondes). Photographiez la feuille entière, bien à plat et éclairée. Les mots douteux sont surlignés en orange.'
-      : 'L’écriture à la main est lue sur cet appareil, sans compte et sans rien envoyer (la première fois, le lecteur d’écriture se télécharge : environ 36 Mo). Chaque ligne de la photo s’affiche au-dessus de ce qui a été lu ; les cases douteuses sont en orange.';
+      : `L’écriture à la main est lue sur cet appareil, sans compte et sans rien envoyer (la première fois, le lecteur d’écriture se télécharge : environ 36 Mo). ${(() => { const n = A.imports.promo((document.querySelector('#pp') || {}).value || '').length; return n ? `Les noms lus seront comparés à la liste importée de la promotion (${n} étudiants).` : 'Pour des noms exacts, importez d’abord la liste officielle de la promotion : la photo y sera comparée.'; })()} Les cases douteuses sont en orange.`;
   A.modal({ title: 'Liste d’étudiants à partir d’une photo', wide: true, html: `
     <div class="cols">
       <label class="field c6"><span>Promotion</span><select class="inp" id="pp">${promos.map(p => `<option value="${p.id}" ${p.id === def ? 'selected' : ''}>${A.esc(A.promoNom(p.id))}</option>`).join('')}</select></label>
@@ -3400,7 +3443,8 @@ A.photoListe = function (promos) {
     onOpen(mb) {
       const majG = () => { const p = A.promo(mb.querySelector('#pp').value); mb.querySelector('#pg').innerHTML = '<option value="auto">Répartir automatiquement</option>' + p.groupes.map(g => `<option>${g}</option>`).join(''); };
       majG();
-      mb.querySelector('#pp').onchange = () => { majG(); if (lignes.length) { lire(mb); afficher(mb); } };
+      mb.querySelector('#pp').onchange = () => { majG(); mb.querySelector('#phint').textContent = conseil(); if (lignes.length) { lire(mb); afficher(mb); } };
+      mb.querySelector('#phint').textContent = conseil();
       mb.querySelector('#pg').onchange = () => { if (lignes.length) { lire(mb); afficher(mb); } };
       mb.querySelectorAll('#pmode button').forEach(b => b.onclick = () => choisirMode(mb, b.dataset.m));
       const go = e => { const file = e.target.files[0]; e.target.value = ''; if (file) analyserPhoto(mb, file); };
@@ -3423,11 +3467,12 @@ A.photoListe = function (promos) {
       if (!A.ia) {
         try {
           etat('Préparation de la photo…', 0.05);
-          const lu = await lireManuscrit(file, etat);
+          const ref = A.imports.promo(mb.querySelector('#pp').value);
+          const lu = await lireManuscrit(file, etat, ref);
           if (lu.length >= 1) {
             lignes = lu; source = 'pp';
-            const nd = lignes.reduce((n, l) => n + l.doute.length, 0);
-            st.innerHTML = `<div class="callout amber">${A.ic('pen')}<span><b>${lignes.length} étudiant${lignes.length > 1 ? 's' : ''} lu${lignes.length > 1 ? 's' : ''} sur la feuille${nd ? `, ${nd} case${nd > 1 ? 's' : ''} à vérifier` : ''}.</b> L’écriture à la main est difficile à lire : chaque ligne de la photo est affichée au-dessus de ce qui a été lu. Corrigez les cases en orange, puis exportez en Excel.</span></div>`;
+            const nd = lignes.reduce((n, l) => n + l.doute.length, 0), tr = lu.trouves || 0, pl = k => k > 1 ? 's' : '';
+            st.innerHTML = `<div class="callout ${nd ? 'amber' : ''}">${A.ic(nd ? 'pen' : 'check')}<span><b>${lignes.length} étudiant${pl(lignes.length)} lu${pl(lignes.length)} sur la feuille${ref.length ? `, ${tr} retrouvé${pl(tr)} dans la liste de la promotion` : ''}${nd ? `, ${nd} case${pl(nd)} à vérifier` : ''}.</b> ${ref.length ? 'Pour les étudiants retrouvés, le nom, le prénom et le matricule viennent de la liste importée ; le groupe est celui écrit sur la feuille.' : 'Astuce : importez d’abord la liste officielle de la promotion (bouton « Importer une liste Excel ») : la photo sera comparée à cette liste et les noms seront exacts.'} Chaque ligne de la photo est affichée au-dessus de ce qui a été lu ; vérifiez les cases en orange, puis exportez en Excel.</span></div>`;
             afficher(mb); st.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
           }
         } catch (e) { console.warn('lecteur d’écriture', e); }
@@ -3517,6 +3562,7 @@ A.photoListe = function (promos) {
   // Sans matricule sur toute la liste : pas d'erreur rouge à chaque ligne, l'export Excel suffit
   function controle(l) {
     if (!l.nom && !l.prenom && !l.mat) return '<span class="hint" style="margin:0">à remplir</span>';
+    if (l.trouve && A.S.etudiants.some(e => e.mat === l.mat)) return `<span class="tag blue">${A.ic('check')}dans la liste</span>`;
     const tous = lignes.every(x => !x.mat), err = tous ? l.err.filter(e => e !== 'matricule manquant') : l.err;
     if (err.length) return `<span class="pen" style="font-size:18px">${A.esc(err.join(' · '))}</span>`;
     return l.err.length ? `<span class="tag">sans matricule</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;

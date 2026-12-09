@@ -578,6 +578,7 @@ td.calc.lo{color:var(--red)}
 <body>
 <div id="root"><p style="padding:40px;font:16px system-ui">Chargement d’Amphi…</p></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
+<script>window.AMPHI_OCR={lib:'tesseract.min.js',worker:'worker.min.js',core:'tesseract-core-lstm.wasm.js',lang:'.'}</script>
 <script>
 // Copyright (c) 2009 Kazuhiko Arase
 // Licensed under the MIT license:
@@ -1784,6 +1785,7 @@ const ICONS = {
   door: '<path d="M5 21V4a1 1 0 0 1 1-1h9l4 2v16M15 3v18M3 21h18"/><circle cx="12" cy="12" r=".9" fill="currentColor"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
   play: '<path d="M7 4.5v15l12-7.5z"/>',
+  camera: '<path d="M3.5 8.5h3.5l2-3h6l2 3h3.5v11h-17z"/><circle cx="12" cy="13.5" r="3.6"/>',
   brush: '<path d="M14.5 4.5l5 5L11 18l-5-5z"/><path d="M6 13c-2.5 0-3.5 2-3.5 4.5 0 1 0 2-1 2.5 3 1 7 .5 8.5-2.5"/>'
 };
 A.ic = (n, cls) => `<svg class="i${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -2552,7 +2554,7 @@ A.V.etudiants = { render(el) {
   const promosVis = role === 'enseignant' ? A.S.promos.filter(p => A.mesModules().some(m => A.sem(m.sem).promo === p.id)) : A.S.promos;
   if (f.promo && !promosVis.some(p => p.id === f.promo)) f.promo = '';
   const canImport = role !== 'etudiant';
-  el.innerHTML = A.vh('etudiants', `${canImport ? `<button class="btn pri" id="imp">${A.ic('upload')}Importer une liste Excel</button>` : ''}<button class="btn" id="xls">${A.ic('file')}Exporter en Excel</button><button class="btn ghost" id="csv">${A.ic('copy')}${A.t('b.csv')}</button>`) + `
+  el.innerHTML = A.vh('etudiants', `${canImport ? `<button class="btn pri" id="imp">${A.ic('upload')}Importer une liste Excel</button><button class="btn" id="photo">${A.ic('camera')}Photo d’une liste</button>` : ''}<button class="btn" id="xls">${A.ic('file')}Exporter en Excel</button><button class="btn ghost" id="csv">${A.ic('copy')}${A.t('b.csv')}</button>`) + `
     <div class="cols">
       <div class="c3"><div class="panel" id="tree"></div></div>
       <div class="c9"><div class="filters">
@@ -2593,6 +2595,7 @@ A.V.etudiants = { render(el) {
   el.querySelector('#csv').onclick = () => A.copy(A.csv([['matricule', 'nom', 'prenom', 'email', 'promotion', 'groupe']].concat(rows.map(e => [e.mat, e.nom, e.prenom, e.email, e.promo, e.groupe]))), `Liste de ${rows.length} étudiants`);
   el.querySelector('#xls').onclick = () => A.exporterExcel([['Matricule', 'Nom', 'Prénom', 'Email', 'Promotion', 'Groupe']].concat(rows.map(e => [e.mat, e.nom.toUpperCase(), e.prenom, e.email, A.promoNom(e.promo), e.groupe])), `etudiants-${f.promo || 'tous'}${f.groupe ? '-' + f.groupe : ''}.xlsx`, 'Étudiants');
   const imp = el.querySelector('#imp'); if (imp) imp.onclick = () => importer(promosVis);
+  const ph = el.querySelector('#photo'); if (ph) ph.onclick = () => A.photoListe(promosVis);
 }};
 
 A.assiduiteEtu = function (e) {
@@ -2638,6 +2641,36 @@ function couper(s) {
   return [w.slice(0, k).join(' '), w.slice(k).join(' ')];
 }
 const grp = v => { const n = parseInt(A.norm(txt(v)).replace(/[^0-9]/g, ''), 10); return isNaN(n) ? '' : 'G' + n; };
+/* Contrôle d'une ligne, commun à l'import Excel et à la lecture d'une photo.
+   l.g0 = groupe lu dans la source (vide : groupe par défaut ou répartition automatique) */
+function contexte(promo, defG) {
+  const compte = {};
+  promo.groupes.forEach(g => { compte[g] = A.S.etudiants.filter(e => e.promo === promo.id && e.groupe === g).length; });
+  return { promo, defG, compte, vus: new Set() };
+}
+function controler(l, ctx) {
+  const promo = ctx.promo;
+  l.err = []; l.auto = false; l.groupe = l.g0 || '';
+  if (!l.groupe) { if (ctx.defG === 'auto') { l.groupe = promo.groupes.slice().sort((a, b) => ctx.compte[a] - ctx.compte[b])[0]; l.auto = true; } else l.groupe = ctx.defG; }
+  if (!l.mat) l.err.push('matricule manquant');
+  else if (A.S.etudiants.some(e => e.mat === l.mat)) l.err.push('déjà inscrit');
+  else if (ctx.vus.has(l.mat)) l.err.push('matricule en double');
+  if (l.mat) ctx.vus.add(l.mat);
+  if (!l.nom) l.err.push('nom manquant');
+  if (!l.prenom) l.err.push('prénom manquant');
+  if (l.email && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(l.email)) l.err.push('courriel invalide');
+  if (!promo.groupes.includes(l.groupe)) l.err.push(`groupe ${l.groupe || '?'} inexistant en ${promo.niveau}`);
+  if (!l.err.length) ctx.compte[l.groupe] = (ctx.compte[l.groupe] || 0) + 1;
+  return l;
+}
+function enregistrer(ok, promoId, source, rejetees) {
+  ok.forEach((l, i) => { A.S.etudiants.push({ id: 'ET' + Date.now().toString(36) + i, mat: l.mat, nom: l.nom, prenom: l.prenom, sexe: '', promo: promoId, groupe: l.groupe, email: l.email || '' }); });
+  A.audit.log('Import d’étudiants', A.promoNom(promoId), '', `${ok.length} étudiants`, `${source}${rejetees ? ` · ${rejetees} ligne(s) rejetée(s)` : ''}`);
+  A.store.save(`Import de ${ok.length} étudiants`);
+  A.toast(`${ok.length} étudiants importés dans ${A.promoNom(promoId)}`);
+  f.promo = promoId; f.groupe = ''; f.q = ''; A.refresh();
+}
+A._liste = { couper, titre, nh, txt, contexte, controler, enregistrer };
 function parseTexte(t) {
   const ls = t.split(/\r?\n/).filter(l => l.trim());
   if (!ls.length) return [];
@@ -2704,27 +2737,16 @@ function analyse(root) {
   const rows = src.rows[feuille] || [];
   const d = detecter(rows);
   if (!d) { lignes = []; box.innerHTML = `<div class="callout red">${A.ic('alert')}<span>Je ne trouve pas la ligne des titres. Le tableau doit avoir une ligne avec au moins « Nom » et « Prénom » (ou « Nom et prénom ») et, si possible, « Matricule » et « Groupe ».</span></div>`; return; }
-  const m = d.map, vus = new Set(), compte = {};
-  promo.groupes.forEach(g => { compte[g] = A.S.etudiants.filter(e => e.promo === promo.id && e.groupe === g).length; });
+  const m = d.map, ctx = contexte(promo, defG);
   lignes = [];
   rows.slice(d.i + 1).forEach((r, k) => {
     if (!r.some(c => txt(c))) return;
     let nom = m.nom != null ? txt(r[m.nom]) : '', prenom = m.prenom != null ? txt(r[m.prenom]) : '';
     if ((!nom || !prenom) && m.nomprenom != null && txt(r[m.nomprenom])) [nom, prenom] = couper(txt(r[m.nomprenom]));
     else if (nom && !prenom && m.prenom == null) [nom, prenom] = couper(nom);
-    const l = { n: d.i + k + 2, mat: m.mat != null ? txt(r[m.mat]).replace(/\s/g, '') : '', nom: titre(nom), prenom: titre(prenom), email: m.email != null ? txt(r[m.email]) : '', groupe: m.groupe != null ? grp(r[m.groupe]) : '', err: [], auto: false };
+    const l = { n: d.i + k + 2, mat: m.mat != null ? txt(r[m.mat]).replace(/\s/g, '') : '', nom: titre(nom), prenom: titre(prenom), email: m.email != null ? txt(r[m.email]) : '', g0: m.groupe != null ? grp(r[m.groupe]) : '' };
     if (!l.nom && !l.prenom && !l.mat) return;
-    if (!l.groupe) { if (defG === 'auto') { l.groupe = promo.groupes.slice().sort((a, b) => compte[a] - compte[b])[0]; l.auto = true; } else l.groupe = defG; }
-    if (!l.mat) l.err.push('matricule manquant');
-    else if (A.S.etudiants.some(e => e.mat === l.mat)) l.err.push('déjà inscrit');
-    else if (vus.has(l.mat)) l.err.push('matricule en double dans le fichier');
-    if (l.mat) vus.add(l.mat);
-    if (!l.nom) l.err.push('nom manquant');
-    if (!l.prenom) l.err.push('prénom manquant');
-    if (l.email && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(l.email)) l.err.push('courriel invalide');
-    if (!promo.groupes.includes(l.groupe)) l.err.push(`groupe ${l.groupe || '?'} inexistant en ${promo.niveau}`);
-    if (!l.err.length) compte[l.groupe] = (compte[l.groupe] || 0) + 1;
-    lignes.push(l);
+    lignes.push(controler(l, ctx));
   });
   const ok = lignes.filter(l => !l.err.length).length;
   const cols = Object.keys(LIB).filter(k => m[k] != null).map(k => `${LIB[k]} (col. ${colL(m[k])})`);
@@ -2737,11 +2759,7 @@ function valider(root) {
   const promo = root.querySelector('#ip').value;
   const ok = lignes.filter(l => !l.err.length);
   if (!ok.length) { A.toast('Aucune ligne valide à importer', 'red'); return false; }
-  ok.forEach((l, i) => { A.S.etudiants.push({ id: 'ET' + Date.now().toString(36) + i, mat: l.mat, nom: l.nom, prenom: l.prenom, sexe: '', promo, groupe: l.groupe, email: l.email }); });
-  A.audit.log('Import d’étudiants', A.promoNom(promo), '', `${ok.length} étudiants`, `${src.nom}${lignes.length - ok.length ? ` · ${lignes.length - ok.length} ligne(s) rejetée(s)` : ''}`);
-  A.store.save(`Import de ${ok.length} étudiants`);
-  A.toast(`${ok.length} étudiants importés dans ${A.promoNom(promo)}`);
-  f.promo = promo; f.groupe = ''; f.q = ''; A.refresh();
+  enregistrer(ok, promo, src.nom, lignes.length - ok.length);
 }
 
 /* ---------- Export Excel (.xlsx) ----------
@@ -2760,6 +2778,304 @@ A.exporterExcel = async function (aoa, fichier, feuille) {
     catch (e) { if (e && (e.code === 'declined' || e.code === 'rate_limited')) return; }
   }
   A.copy(aoa.map(r => r.join('\t')).join('\n'), 'Tableau (à coller dans Excel)');
+};
+})(window.App);
+
+</script>
+<script>
+/* =========================================================================
+   AMPHI — Liste d'étudiants à partir d'une photo
+   1. On prend en photo la liste papier (ou on choisit une image).
+   2. Le texte est lu dans le navigateur avec Tesseract (OCR, licence Apache 2.0) :
+      la photo ne quitte pas l'appareil.
+   3. Le tableau reconnu s'affiche, modifiable ligne par ligne, avec le même
+      contrôle que l'import Excel.
+   4. On l'exporte en Excel ou on l'importe dans Amphi.
+   ========================================================================= */
+(function (A) {
+'use strict';
+const CH = Object.assign({ lib: 'js/vendor/ocr/tesseract.min.js', worker: 'js/vendor/ocr/worker.min.js', core: 'js/vendor/ocr/tesseract-core-lstm.wasm.js', lang: 'js/vendor/ocr' }, window.AMPHI_OCR || {});
+const abs = p => new URL(p, location.href).href;
+let lib = null;
+function chargerLib() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (lib) return lib;
+  lib = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = CH.lib;
+    s.onload = () => window.Tesseract ? res(window.Tesseract) : rej(new Error('lecteur indisponible'));
+    s.onerror = () => { lib = null; rej(new Error('fichiers du lecteur de texte introuvables')); };
+    document.head.appendChild(s);
+  });
+  return lib;
+}
+
+/* Langue française du lecteur. Dans l'aperçu Claude, le fichier .gz ne peut pas être servi :
+   il est fourni sous forme d'un script (texte en base64). On le décode et on le range dans le cache
+   IndexedDB du lecteur (base « keyval-store »), où Tesseract le trouve sans rien télécharger. */
+async function langues() {
+  if (!CH.langData) return;
+  const db = await new Promise((res, rej) => {
+    const r = indexedDB.open('keyval-store');
+    r.onupgradeneeded = () => r.result.createObjectStore('keyval');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error || new Error('stockage indisponible'));
+  });
+  const op = (mode, f) => new Promise((res, rej) => { const q = f(db.transaction('keyval', mode).objectStore('keyval')); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  if (await op('readonly', st => st.get('./fra.traineddata'))) return db.close();
+  if (!window.AMPHI_OCR_FRA) await new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = CH.langData; s.onload = res;
+    s.onerror = () => rej(new Error('fichiers du lecteur de texte introuvables')); document.head.appendChild(s);
+  });
+  const b = atob(window.AMPHI_OCR_FRA), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  await op('readwrite', st => st.put(u, './fra.traineddata'));
+  db.close();
+}
+
+/* Prépare la photo pour la lecture :
+   1. mise à l'échelle (le texte doit faire une trentaine de pixels de haut) ;
+   2. noir et blanc adaptatif (Bradley-Roth) : résiste à un éclairage inégal ou à une ombre ;
+   3. redressement : on cherche l'angle (±6°) qui aligne le mieux les lignes de texte ;
+   4. effacement des traits du tableau, qui gênent beaucoup la lecture. */
+function gris(c) {
+  const W = c.width, H = c.height, p = c.getContext('2d').getImageData(0, 0, W, H).data, g = new Uint8Array(W * H);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = (p[i] * 77 + p[i + 1] * 150 + p[i + 2] * 29) >> 8;
+  return g;
+}
+function noirBlanc(g, W, H, t) {
+  const S = Math.max(15, (W / 40) | 0) | 1, s2 = S >> 1, W1 = W + 1, ii = new Uint32Array(W1 * (H + 1)), b = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) { s += g[y * W + x]; ii[(y + 1) * W1 + x + 1] = ii[y * W1 + x + 1] + s; } }
+  for (let y = 0; y < H; y++) {
+    const y1 = Math.max(0, y - s2), y2 = Math.min(H - 1, y + s2);
+    for (let x = 0; x < W; x++) {
+      const x1 = Math.max(0, x - s2), x2 = Math.min(W - 1, x + s2), n = (y2 - y1 + 1) * (x2 - x1 + 1);
+      const s = ii[(y2 + 1) * W1 + x2 + 1] - ii[y1 * W1 + x2 + 1] - ii[(y2 + 1) * W1 + x1] + ii[y1 * W1 + x1];
+      b[y * W + x] = g[y * W + x] * n < s * (1 - t) ? 1 : 0;
+    }
+  }
+  return b;
+}
+function inclinaison(b, W, H) {
+  const k = Math.max(1, (W / 700) | 0), xs = [], ys = [];
+  // Toutes les lignes, une colonne sur k : échantillonner aussi en hauteur fausserait l'angle 0 (repliement)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x += k) if (b[y * W + x]) { xs.push(x); ys.push(y); }
+  if (xs.length < 200) return 0;
+  const D = W + H, h = new Float64Array(2 * D + 2);
+  let best = 0, bv = -1;
+  for (let i = -30; i <= 30; i++) {
+    const r = i / 5 * Math.PI / 180, c = Math.cos(r), s = Math.sin(r); h.fill(0);
+    for (let j = 0; j < xs.length; j++) h[((ys[j] * c - xs[j] * s) | 0) + D]++;
+    let v = 0; for (let q = 0; q < h.length; q++) v += h[q] * h[q];
+    if (v > bv) { bv = v; best = i / 5; }
+  }
+  return best;
+}
+function effacerTraits(b, W, H) {
+  const out = b.slice(), fh = W * 0.25, fv = H * 0.12;
+  for (let y = 0; y < H; y++) {
+    const o = y * W, hb = x => b[o + x] || (y > 0 && b[o - W + x]) || (y < H - 1 && b[o + W + x]);
+    for (let x = 0; x < W;) {
+      if (!hb(x)) { x++; continue; }
+      const x0 = x; while (x < W && hb(x)) x++;
+      if (x - x0 > fh) for (let yy = Math.max(0, y - 1); yy <= Math.min(H - 1, y + 1); yy++) out.fill(0, yy * W + x0, yy * W + x);
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    const vb = y => b[y * W + x] || (x > 0 && b[y * W + x - 1]) || (x < W - 1 && b[y * W + x + 1]);
+    for (let y = 0; y < H;) {
+      if (!vb(y)) { y++; continue; }
+      const y0 = y; while (y < H && vb(y)) y++;
+      if (y - y0 > fv) for (let yy = y0; yy < y; yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(W - 1, x + 1); xx++) out[yy * W + xx] = 0;
+    }
+  }
+  return out;
+}
+function preparer(file) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const k = Math.min(2.5, Math.max(0.3, 2200 / Math.max(img.width, img.height)));
+        let W = Math.round(img.width * k), H = Math.round(img.height * k);
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const g0 = c.getContext('2d'); g0.imageSmoothingQuality = 'high'; g0.fillStyle = '#fff'; g0.fillRect(0, 0, W, H); g0.drawImage(img, 0, 0, W, H);
+        let g = gris(c), b = noirBlanc(g, W, H, 0.15);
+        const ang = inclinaison(b, W, H);
+        let src = c;
+        if (Math.abs(ang) >= 0.4) {
+          // Les coins ajoutés par la rotation prennent la teinte du bord de la photo, pour ne pas créer de faux traits
+          let bord = 0, nb = 0; for (let x = 0; x < W; x += 4) { bord += g[x] + g[(H - 1) * W + x]; nb += 2; } for (let y = 0; y < H; y += 4) { bord += g[y * W] + g[y * W + W - 1]; nb += 2; } bord = Math.round(bord / nb);
+          const r = ang * Math.PI / 180, ca = Math.abs(Math.cos(r)), sa = Math.abs(Math.sin(r));
+          const W2 = Math.ceil(W * ca + H * sa), H2 = Math.ceil(W * sa + H * ca), c2 = document.createElement('canvas'); c2.width = W2; c2.height = H2;
+          const x = c2.getContext('2d'); x.imageSmoothingQuality = 'high'; x.fillStyle = `rgb(${bord},${bord},${bord})`; x.fillRect(0, 0, W2, H2);
+          x.translate(W2 / 2, H2 / 2); x.rotate(-r); x.drawImage(c, -W / 2, -H / 2);
+          src = c2; W = W2; H = H2; g = gris(c2); b = noirBlanc(g, W, H, 0.15);
+        }
+        b = effacerTraits(b, W, H);
+        const out = document.createElement('canvas'); out.width = W; out.height = H;
+        const o = out.getContext('2d'), d = o.createImageData(W, H), p = d.data;
+        for (let i = 0, j = 0; j < b.length; i += 4, j++) { const v = b[j] ? 0 : 255; p[i] = p[i + 1] = p[i + 2] = v; p[i + 3] = 255; }
+        o.putImageData(d, 0, 0);
+        res({ canvas: out, url: img.src, angle: ang });
+      } catch (e) { rej(e); }
+    };
+    img.onerror = () => rej(new Error('image illisible'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+A._ocrPreparer = preparer; // pour les tests
+
+/* Transforme le texte lu en lignes { matricule, nom, prénom, groupe } */
+A.lireLignesTexte = function (texte) {
+  const L = A._liste, out = [];
+  // Un chiffre seul en fin de ligne n'est un groupe que si la liste a une colonne Groupe
+  let colGroupe = true;
+  texte.split(/\r?\n/).forEach(brut => {
+    // Confusions fréquentes de la lecture : « |lyes » pour « Ilyes », « Gi » ou « G| » pour « G1 »
+    let l = brut.replace(/(^|\s)[|!]([a-zà-ÿ])/g, '$1I$2').replace(/(^|\s)[lL]l(?=[a-zà-ÿ])/g, '$1Il').replace(/\bG\s?[il|!I]\s*$/, 'G1').replace(/\b(G|Gr)\s?[oO]([1-9])\s*$/, '$1$2');
+    l = l.replace(/[|_[\]{}«»"“”‘’`=~*#]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!l || !/[A-Za-zÀ-ÿ]/.test(l)) return;
+    const n = L.nh(l);
+    const motsTitre = (n.match(/\b(matricule|nom|prenom|prenoms|groupe|email|n inscription)\b/g) || []).length;
+    if (motsTitre >= 2) { colGroupe = /\b(groupe|grp?|gr\.)\b/.test(n); return; }
+    if (/\b(universite|faculte|departement|liste des|annee universitaire|semestre|page \d)\b/.test(n)) return;
+    const tok = l.split(' ');
+    if (tok.length > 2 && /^\d{1,3}[.)-]?$/.test(tok[0])) tok.shift(); // numéro de ligne
+    // Matricule : la plus longue suite de chiffres (8 chiffres ou plus), même coupée par des espaces
+    let best = null;
+    for (let a = 0; a < tok.length; a++) {
+      let s = '';
+      for (let b = a; b < tok.length && /^[\dOo]+$/.test(tok[b]) && /\d/.test(tok[b]); b++) {
+        s += tok[b];
+        if (s.length >= 8 && (!best || s.length > best.s.length)) best = { a, b, s };
+      }
+    }
+    let mat = '';
+    if (best) {
+      mat = best.s.replace(/[Oo]/g, '0'); tok.splice(best.a, best.b - best.a + 1);
+      // Le numéro de ligne est souvent mal lu (« S » pour 5, « ‘a » pour 4) : on retire 1 ou 2 bribes courtes avant le matricule
+      if (best.a > 0 && best.a <= 2 && tok.slice(0, best.a).every(t => t.length <= 2)) tok.splice(0, best.a);
+    }
+    // Groupe en fin de ligne : G1, G 2, Gr1, Groupe 1 ou un chiffre seul
+    let reste = tok.join(' '), g0 = '';
+    const mg = reste.match(colGroupe ? /(?:\b(?:G|Gr|Groupe)\s?0?([1-9])|\b0?([1-9]))\s*$/i : /\b(?:G|Gr|Groupe)\s?0?([1-9])\s*$/);
+    if (mg) { g0 = 'G' + (mg[1] || mg[2]); reste = reste.slice(0, mg.index); }
+    reste = reste.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ' -]/g, ' ').replace(/\s+/g, ' ').trim();
+    // Bribes laissées par une colonne vide (Signature, Observation…) : lettre isolée ou tiret en fin de ligne
+    reste = reste.replace(/(\s+(?:[A-Za-zÀ-ÿ]|[-']+))+$/, '').replace(/^[-'\s]+|[-'\s]+$/g, '').trim();
+    if (!reste || reste.replace(/[^A-Za-zÀ-ÿ]/g, '').length < 2) return;
+    const [nom, prenom] = L.couper(reste);
+    out.push({ mat, nom: L.titre(nom), prenom: L.titre(prenom), g0 });
+  });
+  // Si la liste a des matricules, une ligne sans matricule est presque toujours du bruit (signature, bas de page…)
+  const avec = out.filter(r => r.mat).length;
+  return avec >= 3 && avec >= out.length / 2 ? out.filter(r => r.mat) : out;
+};
+
+A.photoListe = function (promos) {
+  const def = promos.some(p => p.id === 'M2-RT') ? 'M2-RT' : promos[0].id;
+  let lignes = [], photoUrl = null, vueUrl = null, texteLu = '', redresse = 0;
+  A.modal({ title: 'Liste d’étudiants à partir d’une photo', wide: true, html: `
+    <div class="cols">
+      <label class="field c6"><span>Promotion</span><select class="inp" id="pp">${promos.map(p => `<option value="${p.id}" ${p.id === def ? 'selected' : ''}>${A.esc(A.promoNom(p.id))}</option>`).join('')}</select></label>
+      <label class="field c6"><span>Si le groupe n’est pas sur la liste</span><select class="inp" id="pg"></select></label>
+    </div>
+    <div class="cols" style="margin-top:14px">
+      <label class="drop c6">${A.ic('camera')}<b>Prendre la photo</b><span>avec l’appareil photo du téléphone</span><input class="sr" type="file" id="pcam" accept="image/*" capture="environment"></label>
+      <label class="drop c6">${A.ic('upload')}<b>Choisir une image</b><span>photo ou capture déjà enregistrée</span><input class="sr" type="file" id="pimg" accept="image/*"></label>
+    </div>
+    <p class="hint" style="margin-top:10px">Pour une bonne lecture : liste imprimée, photo nette et bien éclairée, prise bien en face, le tableau remplissant l’image. La photo est lue sur cet appareil et n’est envoyée nulle part.</p>
+    <div id="pstat" style="margin-top:12px"></div>
+    <div id="pres" style="margin-top:12px"></div>`,
+    actions: [{ label: A.t('b.cancel'), cls: 'ghost' },
+      { label: 'Exporter en Excel', ic: 'file', close: false, onClick: (c, root) => { if (!lignes.length) { A.toast('Prenez d’abord la photo de la liste', 'red'); return false; } lire(root); A.exporterExcel([['Matricule', 'Nom', 'Prénom', 'Groupe']].concat(lignes.map(l => [l.mat, l.nom.toUpperCase(), l.prenom, l.groupe])), `liste-${root.querySelector('#pp').value}.xlsx`, 'Liste'); return false; } },
+      { label: 'Importer dans Amphi', cls: 'pri', ic: 'check', onClick: (c, root) => {
+        if (!lignes.length) { A.toast('Prenez d’abord la photo de la liste', 'red'); return false; }
+        lire(root); verifier(root);
+        const ok = lignes.filter(l => !l.err.length);
+        if (!ok.length) { A.toast('Aucune ligne valide : corrigez le tableau', 'red'); return false; }
+        A._liste.enregistrer(ok, root.querySelector('#pp').value, 'photo d’une liste', lignes.length - ok.length);
+      } }],
+    onOpen(mb) {
+      const majG = () => { const p = A.promo(mb.querySelector('#pp').value); mb.querySelector('#pg').innerHTML = '<option value="auto">Répartir automatiquement</option>' + p.groupes.map(g => `<option>${g}</option>`).join(''); };
+      majG();
+      mb.querySelector('#pp').onchange = () => { majG(); if (lignes.length) { lire(mb); afficher(mb); } };
+      mb.querySelector('#pg').onchange = () => { if (lignes.length) { lire(mb); afficher(mb); } };
+      const go = e => { const file = e.target.files[0]; e.target.value = ''; if (file) analyserPhoto(mb, file); };
+      mb.querySelector('#pcam').onchange = go; mb.querySelector('#pimg').onchange = go;
+    }
+  });
+
+  async function analyserPhoto(mb, file) {
+    const st = mb.querySelector('#pstat');
+    const etat = (t, p) => { st.innerHTML = `<div class="callout">${A.ic('sync')}<span style="flex:1"><b>${A.esc(t)}</b><span class="meter" style="display:block;margin-top:8px"><i style="width:${Math.round((p || 0) * 100)}%"></i></span></span></div>`; };
+    try {
+      etat('Préparation de la photo…', 0.05);
+      const { canvas, url, angle } = await preparer(file);
+      if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = url;
+      if (vueUrl) URL.revokeObjectURL(vueUrl); vueUrl = null;
+      canvas.toBlob(bl => { if (bl) vueUrl = URL.createObjectURL(bl); }, 'image/png');
+      redresse = angle;
+      etat('Chargement du lecteur de texte (la première fois seulement)…', 0.1);
+      const T = await chargerLib();
+      await langues();
+      const worker = await T.createWorker('fra', 1, {
+        workerPath: abs(CH.worker), corePath: abs(CH.core), langPath: abs(CH.lang).replace(/\/$/, ''), workerBlobURL: false, gzip: true,
+        logger: m => { if (m.status === 'recognizing text') etat('Lecture de la liste…', 0.25 + m.progress * 0.75); else if (/load/.test(m.status)) etat('Chargement du lecteur de texte…', 0.1 + (m.progress || 0) * 0.15); }
+      });
+      await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+      const { data } = await worker.recognize(canvas);
+      await worker.terminate();
+      texteLu = data.text || '';
+      lignes = A.lireLignesTexte(texteLu);
+      st.innerHTML = lignes.length ? '' : `<div class="callout amber">${A.ic('alert')}<span>Aucun étudiant reconnu. Reprenez la photo plus près, bien en face et avec plus de lumière, ou ajoutez les lignes à la main.</span></div>`;
+      afficher(mb);
+    } catch (e) {
+      st.innerHTML = `<div class="callout red">${A.ic('alert')}<span>La lecture de la photo n’a pas pu se faire (${A.esc(e.message || 'erreur')}). Elle fonctionne dans l’application en ligne (GitHub Pages) ; ici, importez plutôt le fichier Excel.</span></div>`;
+    }
+  }
+
+  /* Relit le tableau modifié par l'utilisateur */
+  function lire(mb) {
+    mb.querySelectorAll('#ptab tbody tr[data-i]').forEach(tr => {
+      const l = lignes[+tr.dataset.i]; if (!l) return;
+      l.mat = tr.querySelector('[data-k=mat]').value.replace(/\s/g, '');
+      l.nom = A._liste.titre(tr.querySelector('[data-k=nom]').value.trim());
+      l.prenom = A._liste.titre(tr.querySelector('[data-k=prenom]').value.trim());
+      const g = tr.querySelector('[data-k=g]').value.trim();
+      l.g0 = g ? 'G' + (g.replace(/[^0-9]/g, '') || '') : '';
+    });
+  }
+  function verifier(mb) {
+    const ctx = A._liste.contexte(A.promo(mb.querySelector('#pp').value), mb.querySelector('#pg').value);
+    lignes.forEach(l => A._liste.controler(l, ctx));
+  }
+  function majStatuts(mb) {
+    verifier(mb);
+    mb.querySelectorAll('#ptab tbody tr[data-i]').forEach(tr => {
+      const l = lignes[+tr.dataset.i]; if (!l) return;
+      tr.children[4].innerHTML = l.err.length ? `<span class="pen" style="font-size:18px">${A.esc(l.err.join(' · '))}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;
+      tr.querySelector('[data-k=g]').placeholder = l.groupe;
+    });
+    const ok = lignes.filter(l => !l.err.length).length, c = mb.querySelector('#pres .callout b');
+    if (c) c.textContent = `${lignes.length} ligne${lignes.length > 1 ? 's' : ''} reconnue${lignes.length > 1 ? 's' : ''}, ${ok} prête${ok > 1 ? 's' : ''}.`;
+  }
+  function afficher(mb) {
+    verifier(mb);
+    const ok = lignes.filter(l => !l.err.length).length;
+    const res = mb.querySelector('#pres');
+    res.innerHTML = `<div class="cols">
+      <div class="c4">${photoUrl ? `<img src="${photoUrl}" alt="Photo de la liste" style="width:100%;max-height:420px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:var(--panel)">` : ''}
+        <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13.5px">Ce que le lecteur a vu</summary>${vueUrl ? `<img src="${vueUrl}" alt="Photo préparée : redressée${redresse ? ` de ${String(Math.abs(redresse)).replace('.', ',')}°` : ''}, en noir et blanc, sans les traits du tableau" style="width:100%;margin:6px 0;border:1px solid var(--line);border-radius:8px;background:#fff">` : ''}<p class="hint" style="margin:4px 0">Photo ${redresse ? `redressée de ${String(Math.abs(redresse)).replace('.', ',')}°, ` : ''}passée en noir et blanc, traits du tableau effacés.</p><pre style="white-space:pre-wrap;font-size:12.5px;max-height:220px;overflow:auto;background:var(--panel);padding:8px;border-radius:8px">${A.esc(texteLu)}</pre></details></div>
+      <div class="c8"><div class="callout ${ok === lignes.length && ok ? '' : 'amber'}">${A.ic(ok === lignes.length && ok ? 'check' : 'pen')}<span><b>${lignes.length} ligne${lignes.length > 1 ? 's' : ''} reconnue${lignes.length > 1 ? 's' : ''}, ${ok} prête${ok > 1 ? 's' : ''}.</b> Comparez avec la photo et corrigez directement dans le tableau : la lecture automatique peut se tromper sur une lettre ou un chiffre.</span></div>
+        <div class="scroll" style="margin-top:10px;max-height:380px;overflow:auto"><table class="tbl" id="ptab"><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Gr.</th><th>Contrôle</th><th></th></tr></thead><tbody>
+        ${lignes.map((l, i) => `<tr data-i="${i}"><td><input class="inp" data-k="mat" value="${A.esc(l.mat)}" inputmode="numeric" style="height:36px;font-size:14px;min-width:130px" aria-label="Matricule"></td><td><input class="inp" data-k="nom" value="${A.esc(l.nom.toUpperCase())}" style="height:36px;font-size:14px;min-width:110px" aria-label="Nom"></td><td><input class="inp" data-k="prenom" value="${A.esc(l.prenom)}" style="height:36px;font-size:14px;min-width:100px" aria-label="Prénom"></td><td><input class="inp" data-k="g" value="${A.esc(l.g0 ? l.g0 : '')}" placeholder="${A.esc(l.groupe)}" style="height:36px;font-size:14px;width:56px" aria-label="Groupe"></td><td>${l.err.length ? `<span class="pen" style="font-size:18px">${A.esc(l.err.join(' · '))}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`}</td><td><button class="ib" data-del="${i}" aria-label="Supprimer la ligne" style="width:34px;height:34px">${A.ic('x')}</button></td></tr>`).join('')}
+        </tbody></table></div>
+        <button class="btn sm" id="padd" style="margin-top:8px">${A.ic('plus')}Ajouter une ligne</button></div></div>`;
+    // Une correction met à jour les contrôles sans redessiner le tableau (le curseur reste en place)
+    res.querySelectorAll('#ptab input').forEach(i => i.addEventListener('change', () => { lire(mb); majStatuts(mb); }));
+    res.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { lire(mb); lignes.splice(+b.dataset.del, 1); afficher(mb); });
+    res.querySelector('#padd').onclick = () => { lire(mb); lignes.push({ mat: '', nom: '', prenom: '', g0: '' }); afficher(mb); const last = res.querySelector('#ptab tbody tr:last-child [data-k=mat]'); if (last) last.focus(); };
+  }
 };
 })(window.App);
 

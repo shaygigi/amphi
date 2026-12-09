@@ -34,6 +34,20 @@ Les lignes de titre au-dessus du tableau sont ignorées ; chaque ligne est contr
 groupe inexistant) avant l’import. Sans colonne Groupe, les étudiants sont répartis automatiquement entre les groupes.
 « Exporter en Excel » télécharge la liste affichée en .xlsx.
 
+**Photo d’une liste** : on photographie la liste papier avec le téléphone (ou on choisit une image).
+Le texte est lu sur l’appareil avec Tesseract (OCR, licence Apache 2.0, fichiers dans `js/vendor/ocr`),
+la photo n’est envoyée nulle part. Le tableau reconnu s’affiche à côté de la photo, modifiable ligne par ligne
+avec le même contrôle que l’import Excel, puis on l’exporte en Excel ou on l’importe dans Amphi.
+Avant la lecture, la photo est préparée dans le navigateur (canvas, `js/views/photo.js`) :
+1. mise à l’échelle (environ 2200 px pour le grand côté) ;
+2. noir et blanc adaptatif (méthode de Bradley-Roth avec une image intégrale) : résiste à une ombre ou à un éclairage inégal ;
+3. redressement : l’angle (de −6° à +6°) qui aligne le mieux les lignes de texte est cherché par projection, puis la photo est tournée ;
+4. effacement des traits du tableau (longues suites de pixels noirs), qui gênent beaucoup la lecture.
+Ensuite, chaque ligne lue est découpée en matricule (plus longue suite de chiffres), nom (mots en majuscules), prénom et groupe,
+avec la correction des confusions fréquentes (« |lyes » → Ilyes, « Gi » → G1, bribes d’une colonne Signature vide).
+Testé sur une feuille de 22 étudiants photographiée de travers avec un éclairage inégal : 22 matricules sur 22 lus correctement.
+La lecture marche bien sur une liste imprimée ; elle est peu fiable sur une liste manuscrite.
+
 Dans la version PHP : lire le fichier avec la bibliothèque PhpSpreadsheet (ou un CSV avec fgetcsv),
 puis insérer chaque ligne valide avec une requête préparée.
 

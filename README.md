@@ -25,6 +25,18 @@ Comptes de démonstration (menu sous votre nom, ou Ctrl+K) :
 | Dr Berkat Z. | Enseignante (T. Web, TP de RSFRM) | saisie des notes, appel, réclamations, radar |
 | Chaima Koussa | Étudiante (M2 RT, G1) | simulateur, assiduité, réclamations, entraînement |
 
+## Importer la liste Excel des étudiants
+
+Étudiants › « Importer une liste Excel » (scolarité, chef de département et enseignants) :
+choisir ou glisser un fichier **.xlsx, .xls, .ods ou .csv**, ou coller les cellules copiées depuis Excel.
+Les colonnes sont reconnues par leur titre : Matricule, Nom, Prénom (ou « Nom et prénom »), Groupe, Email (facultatif).
+Les lignes de titre au-dessus du tableau sont ignorées ; chaque ligne est contrôlée (doublons, matricule ou nom manquant,
+groupe inexistant) avant l’import. Sans colonne Groupe, les étudiants sont répartis automatiquement entre les groupes.
+« Exporter en Excel » télécharge la liste affichée en .xlsx.
+
+Dans la version PHP : lire le fichier avec la bibliothèque PhpSpreadsheet (ou un CSV avec fgetcsv),
+puis insérer chaque ligne valide avec une requête préparée.
+
 ## Cinq styles au choix
 
 Bouton pinceau en haut de l’écran, ou Paramètres › Style de l’application :
@@ -70,6 +82,7 @@ js/ui.js              icônes, fenêtres, routeur (#page), palette Ctrl+K
 js/charts.js          graphiques faits main (histogramme, barres, nuage de points)
 js/views/*.js         un fichier par écran
 js/vendor/qrcode.min.js  QR codes des relevés vérifiables (licence MIT, Kazuhiko Arase)
+js/vendor/xlsx.core.min.js  lecture et écriture des fichiers Excel (SheetJS, licence Apache 2.0)
 sql/schema.sql        schéma MySQL complet pour la version PHP
 manifest.webmanifest  description de l’application installable (nom, icônes, couleurs)
 sw.js                 service worker : cache des fichiers, fonctionnement hors-ligne

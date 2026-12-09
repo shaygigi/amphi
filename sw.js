@@ -4,7 +4,7 @@
    l'installation ; les polices Google sont gardées après le premier chargement.
    Changer VERSION à chaque mise à jour pour forcer le rafraîchissement.
    ========================================================================= */
-const VERSION = 'amphi-v1';
+const VERSION = 'amphi-v2';
 const FICHIERS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

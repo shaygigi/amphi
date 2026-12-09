@@ -147,6 +147,22 @@ mark,.fluo{background:linear-gradient(176deg,transparent 12%,var(--fluo) 12%,var
 .st-encours,.rk-faible,.ab-ok{background:var(--panel-2);color:var(--mute)}
 .tag.fluo{background:var(--fluo);color:var(--on-fluo)}
 .tag .i{width:14px;height:14px}
+.pband td{padding:14px 0 4px!important;border-bottom:0!important}
+.pband-in{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+.pband-in img{display:block;width:100%;height:auto}
+@media (max-width:760px){
+  .pband-in img{width:auto;height:84px;max-width:none}
+  /* Sur téléphone, chaque étudiant tient sur deux lignes : nom, prénom, groupe, ✕ puis matricule et contrôle */
+  #ptab,#ptab tbody{display:block}#ptab thead{display:none}
+  #ptab tr.pband,#ptab tr.pband td{display:block}
+  #ptab tr[data-i]{display:grid;grid-template-columns:1fr 1fr 52px 36px;gap:6px;align-items:center;padding:6px 0 10px;border-bottom:1px solid var(--line)}
+  #ptab tr[data-i] td{display:block;padding:0!important;border:0!important;min-width:0}
+  #ptab tr[data-i] td:nth-child(2){grid-area:1/1}#ptab tr[data-i] td:nth-child(3){grid-area:1/2}
+  #ptab tr[data-i] td:nth-child(4){grid-area:1/3}#ptab tr[data-i] td:nth-child(6){grid-area:1/4}
+  #ptab tr[data-i] td:nth-child(1){grid-area:2/1/3/3}#ptab tr[data-i] td:nth-child(5){grid-area:2/3/3/5;font-size:13px}
+  #ptab tr[data-i] td:nth-child(5) .pen{font-size:15px!important}
+  #ptab input{min-width:0!important;width:100%!important}
+}
 .inp.doute{border-color:var(--amber);background:var(--amber-soft);box-shadow:inset 0 0 0 1px var(--amber)}
 .seg{display:inline-flex;border:1px solid var(--line-2);border-radius:10px;padding:3px;background:var(--panel);gap:2px;flex-wrap:wrap}
 .seg button{border:0;background:transparent;padding:6px 12px;border-radius:7px;cursor:pointer;font-size:14px;font-weight:500;color:var(--mute);min-height:34px;white-space:nowrap}
@@ -579,7 +595,7 @@ td.calc.lo{color:var(--red)}
 <body>
 <div id="root"><p style="padding:40px;font:16px system-ui">Chargement d’Amphi…</p></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
-<script>window.AMPHI_OCR={lib:'tesseract.min.js',worker:'worker.min.js',core:'tesseract-core-lstm.wasm.js',lang:'.'}</script>
+<script>window.AMPHI_OCR={lib:'tesseract.min.js',worker:'worker.min.js',core:'tesseract-core-lstm.wasm.js',lang:'.'};window.AMPHI_PPOCR={base:'./'}</script>
 <script>
 // Copyright (c) 2009 Kazuhiko Arase
 // Licensed under the MIT license:
@@ -2919,7 +2935,7 @@ function preparer(file) {
         const o = out.getContext('2d'), d = o.createImageData(W, H), p = d.data;
         for (let i = 0, j = 0; j < b.length; i += 4, j++) { const v = b[j] ? 0 : 255; p[i] = p[i + 1] = p[i + 2] = v; p[i + 3] = 255; }
         o.putImageData(d, 0, 0);
-        res({ canvas: out, url: img.src, angle: ang });
+        res({ canvas: out, url: img.src, angle: ang, bin: b, W, H, couleur: src });
       } catch (e) { rej(e); }
     };
     img.onerror = () => rej(new Error('image illisible'));
@@ -2927,6 +2943,235 @@ function preparer(file) {
   });
 }
 A._ocrPreparer = preparer; // pour les tests
+
+/* ---------- Écriture à la main, lue SUR L'APPAREIL (sans compte, rien n'est envoyé) ----------
+   Modèles PP-OCRv5 mobile de PaddleOCR (Apache 2.0) exécutés par ONNX Runtime Web (MIT), environ 36 Mo
+   téléchargés une seule fois puis gardés par l'application. 1) détection des mots (carte de probabilité DB),
+   2) reconnaissance de chaque mot (CTC), limitée aux lettres latines, chiffres et ponctuation des noms,
+   3) chaque mot est rangé sur sa ligne de la feuille, 4) la ligne est découpée en nom, prénom, groupe. */
+const PP = Object.assign({ base: 'js/vendor/ppocr/', ort: 'ort.wasm.min.js', det: 'det.ort', rec: 'rec.onnx', dict: 'dict.txt' }, window.AMPHI_PPOCR || {});
+let ppPret = null;
+function script(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('fichiers du lecteur introuvables')); document.head.appendChild(s); });
+}
+function chargerPP(progres) {
+  if (ppPret) return ppPret;
+  ppPret = (async () => {
+    if (!window.ort) await script(abs(PP.base + PP.ort));
+    const ort = window.ort;
+    ort.env.wasm.wasmPaths = abs(PP.base); ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = false;
+    let recu = 0; const total = 36.4e6;
+    const lire = async f => {
+      const r = await fetch(abs(PP.base + f)); if (!r.ok) throw new Error('fichier ' + f + ' introuvable');
+      if (!r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
+      const lect = r.body.getReader(), parts = []; let n = 0;
+      for (;;) { const { done, value } = await lect.read(); if (done) break; parts.push(value); n += value.length; recu += value.length; if (progres) progres(Math.min(1, recu / total)); }
+      const u = new Uint8Array(n); let o = 0; parts.forEach(p => { u.set(p, o); o += p.length; }); return u;
+    };
+    const [d, r, t] = await Promise.all([lire(PP.det), lire(PP.rec), fetch(abs(PP.base + PP.dict)).then(x => { if (!x.ok) throw new Error('dictionnaire introuvable'); return x.text(); })]);
+    const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+    const det = await ort.InferenceSession.create(d, opt), rec = await ort.InferenceSession.create(r, opt);
+    const lignes = t.split('\n'); if (lignes[lignes.length - 1] === '') lignes.pop();
+    const chars = ['<blank>'].concat(lignes.slice(1).map(l => l.replace(/\r$/, '')), [' ']);
+    // Seuls les caractères possibles dans un nom sont gardés (pas d'idéogrammes, de symboles…)
+    const permis = [0]; chars.forEach((c, i) => { if (i && (c === ' ' || (c.length === 1 && (/[()\-.,'0-9]/.test(c) || /^[a-z]$/i.test(c.normalize('NFD')[0]))))) permis.push(i); });
+    return { ort, det, rec, chars, permis };
+  })();
+  ppPret.catch(() => { ppPret = null; });
+  return ppPret;
+}
+async function ppDetecter(P, src, lim) {
+  const W = src.width, H = src.height, k = lim / Math.max(W, H);
+  const w = Math.max(32, Math.round(W * k / 32) * 32), h = Math.max(32, Math.round(H * k / 32) * 32);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, h);
+  const px = x.getImageData(0, 0, w, h).data, n = w * h, f = new Float32Array(3 * n), m = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225];
+  for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) f[ch * n + i] = (px[i * 4 + 2 - ch] / 255 - m[ch]) / sd[ch];
+  const out = await P.det.run({ [P.det.inputNames[0]]: new P.ort.Tensor('float32', f, [1, 3, h, w]) });
+  const prob = out[P.det.outputNames[0]].data, lab = new Int32Array(n), pile = new Int32Array(n), boites = [];
+  for (let s0 = 0; s0 < n; s0++) {
+    if (prob[s0] <= 0.3 || lab[s0]) continue;
+    let top = 0, cnt = 0, som = 0, x0 = w, x1 = 0, y0 = h, y1 = 0; pile[top++] = s0; lab[s0] = 1;
+    while (top) {
+      const q = pile[--top], y = (q / w) | 0, xx = q - y * w; cnt++; som += prob[q];
+      if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) { const x2 = xx + dx; if (x2 < 0 || x2 >= w) continue; const r = yy * w + x2; if (prob[r] > 0.3 && !lab[r]) { lab[r] = 1; pile[top++] = r; } } }
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (cnt < 20 || bh < 4 || som / cnt < 0.6) continue;
+    const d = cnt * 1.6 / (2 * (bw + bh)); // agrandissement de la boîte (« unclip »)
+    boites.push({ x0: Math.max(0, (x0 - d) / w * W), y0: Math.max(0, (y0 - d) / h * H), x1: Math.min(W, (x0 + bw + d) / w * W), y1: Math.min(H, (y0 + bh + d) / h * H) });
+  }
+  return boites;
+}
+async function ppLire(P, src, b) {
+  const cw = b.x1 - b.x0, ch = b.y1 - b.y0; if (cw < 4 || ch < 4) return { t: '', c: 0 };
+  const nh = 48, nw = Math.max(16, Math.round(cw * nh / ch)), c = document.createElement('canvas'); c.width = nw; c.height = nh;
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, b.x0, b.y0, cw, ch, 0, 0, nw, nh);
+  const px = x.getImageData(0, 0, nw, nh).data, n = nw * nh, f = new Float32Array(3 * n);
+  // Ordre des couleurs B, V, R : celui de l'entraînement des modèles PaddleOCR (images lues par OpenCV)
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) f[k * n + i] = (px[i * 4 + 2 - k] / 255 - 0.5) / 0.5;
+  const out = (await P.rec.run({ [P.rec.inputNames[0]]: new P.ort.Tensor('float32', f, [1, 3, nh, nw]) }))[P.rec.outputNames[0]];
+  const [, T, C] = out.dims, o = out.data; let t = '', prev = 0, som = 0, nb = 0;
+  for (let i = 0; i < T; i++) {
+    let bi = 0, bv = -1; for (const j of P.permis) { if (j >= C) break; const v = o[i * C + j]; if (v > bv) { bv = v; bi = j; } }
+    if (bi !== 0 && bi !== prev) { t += P.chars[bi] || ''; som += bv; nb++; }
+    prev = bi;
+  }
+  return { t, c: nb ? som / nb : 0 };
+}
+/* Une ligne lue (mots dans l'ordre) -> nom, prénom, groupe, cases douteuses */
+const MOTS_TITRE = /^(td|tp|php|liste|groupe|nom|noms|prenom|prénom|prenoms|date|signature|module|section|emargement|émargement|cours|examen)$/i;
+function decouperLigne(mots, gx) {
+  let txt = mots.map(m => m.t).join(' ').replace(/\s+/g, ' ').trim();
+  if (/\d{1,2}\s?[/.\-)]\s?\d{1,2}\s?[/.\-)]\s?\d{2,4}/.test(txt) && !/[a-z]{3}/i.test(txt.replace(/\d/g, ''))) return null; // une date seule
+  // Numéro de ligne : « 1) », « 15) », « (9) », lu parfois « t) », « Z) », « 189 », « 22REKAB »
+  txt = txt.replace(/^[\s(.,'-]*(?:\d{1,3}|[A-Za-z]{1,2}\d?|\d[A-Za-z])?\s*[)\]]\s*\.?\s*/, '').replace(/^\d{1,3}[A-Za-z]?\s+/, '').replace(/^\d{1,3}(?=[A-Z])/, '').replace(/^[a-z]{1,2}\s+(?=\S{3})/, '');
+  let toks = txt.split(' ').filter(Boolean), g0 = '', gDoute = false, coupe = -1;
+  // Lettre isolée suivie d'un mot en minuscules : un mot coupé (« K oussa » -> « Koussa »)
+  for (let i = 0; i < toks.length - 1; i++) if (/^[A-Za-z]$/.test(toks[i]) && /^[a-z]{2}/.test(toks[i + 1])) { toks.splice(i, 2, toks[i] + toks[i + 1]); }
+  const groupe = t => {
+    const u = t.replace(/[.,;:]+$/, ''), m = u.match(/^[GC6]([^\s]{0,2})$/); if (!m) return null;
+    const r = m[1]; if (!r) return '?';
+    const ch = r.length === 2 && /\d$/.test(r) ? r[1] : r[0];
+    if ('1IlLi|!,AsyY'.includes(ch)) return 'G1';
+    if ('2zZeE'.includes(ch)) return 'G2';
+    if (/[3-9]/.test(ch) && ch !== '6') return 'G' + ch;
+    return '?';
+  };
+  for (let i = 1; i < toks.length; i++) {
+    let gr = groupe(toks[i]);
+    if (!gr) { const m = toks[i].match(/^(.*[a-z]{2})G([0-9zZeIl]?)$/); if (m) { gr = groupe('G' + m[2]) || '?'; toks[i] = m[1]; i++; toks.splice(i, 0, 'G'); } }
+    if (gr) { coupe = i; if (gr === '?') gDoute = true; else g0 = gr; break; }
+  }
+  if (coupe >= 0) toks = toks.slice(0, coupe); // après le groupe : la signature
+  else if (gx && mots.some(m => m.x0 > gx - 10) && mots.some(m => m.x0 <= gx - 10)) {
+    // Groupe illisible : on garde ce qui est avant la colonne des groupes (le reste est la signature)
+    const r = decouperLigne(mots.filter(m => m.x0 <= gx - 10), 0); if (r && !r.doute.includes('g')) r.doute.push('g'); return r;
+  } else gDoute = true;
+  const noms = toks.map(t => t.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'-]/g, '').replace(/^['-]+|['-]+$/g, '')).filter(t => t.length >= 2);
+  if (!noms.length || noms.every(t => MOTS_TITRE.test(t)) || noms.join('').length < 3) return null;
+  // Un nom de famille ne fait pas 2 lettres : « RE KAB » est un seul mot coupé en deux
+  if (noms.length > 2 && noms[0].length <= 2) noms.splice(0, 2, noms[0] + noms[1]);
+  const conf = Math.min(...mots.map(m => m.c)), doute = [], L = A._liste;
+  if (conf < 0.8 || noms[0].length < 3) doute.push('nom');
+  if (noms.length < 2 || conf < 0.8) doute.push('prenom');
+  if (gDoute || !g0) doute.push('g');
+  return { nom: L.titre(noms[0]), prenom: L.titre(noms.slice(1).join(' ')), g0, doute };
+}
+A._decouperLigne = decouperLigne; // pour les tests
+A._pp = { chargerPP: () => chargerPP(), ppDetecter, ppLire, reperer, preparer };
+async function lireManuscrit(file, etat) {
+  const prep = await preparer(file), rep = reperer(prep); if (!rep) return { lignes: [], bandes: [] };
+  const P = await chargerPP(p => etat('Téléchargement du lecteur d’écriture (une seule fois, environ 36 Mo)…', 0.1 + p * 0.4));
+  etat('Repérage des mots sur la feuille…', 0.52);
+  const src = prep.couleur, boites = await ppDetecter(P, src, 1600), { lignes, pas, x0, x1 } = rep;
+  const parLigne = lignes.map(() => []);
+  boites.forEach(b => {
+    const yc = (b.y0 + b.y1) / 2, xc = (b.x0 + b.x1) / 2; if (xc < x0 || xc > x1) return;
+    let j = 0; lignes.forEach((y, i) => { if (Math.abs(yc - y) < Math.abs(yc - lignes[j])) j = i; });
+    if (Math.abs(yc - lignes[j]) < 0.6 * pas) parLigne[j].push(b);
+  });
+  // Marge gauche de la liste : ce qui est entièrement à gauche (clavier, bureau…) n'est pas sur la feuille
+  const debuts = parLigne.filter(l => l.length).map(l => Math.min(...l.map(b => b.x0))).sort((a, b) => a - b);
+  const marge = debuts.length >= 3 ? debuts[Math.floor(debuts.length * 0.3)] - 0.5 * pas : -1;
+  parLigne.forEach((l, i) => { parLigne[i] = l.filter(b => b.x1 > marge); });
+  const tot = parLigne.reduce((n, l) => n + l.length, 0); let fait = 0;
+  for (const l of parLigne) for (const b of l) { Object.assign(b, await ppLire(P, src, b)); fait++; etat('Lecture de l’écriture…', 0.55 + 0.43 * fait / Math.max(1, tot)); }
+  // Colonne des groupes (pour couper la signature quand le groupe n'est pas lu)
+  const gxs = []; parLigne.forEach(l => l.forEach(b => { if (/^[GC6]\S{0,2}$/.test(b.t.trim())) gxs.push(b.x0); }));
+  const gx = gxs.length >= 3 ? mediane(gxs) : 0, imgs = bandeaux(prep, rep), out = [];
+  parLigne.forEach((l, i) => {
+    l.sort((a, b) => a.x0 - b.x0);
+    const r = decouperLigne(l.filter(b => b.t.trim()), gx);
+    if (r) out.push(Object.assign(r, { mat: '', img: imgs[i] }));
+  });
+  // Groupe illisible entre deux lignes du même groupe : on propose ce groupe (case laissée en orange)
+  out.forEach((r, i) => {
+    if (r.g0) return;
+    let a = i - 1, b = i + 1; while (a >= 0 && !out[a].g0) a--; while (b < out.length && !out[b].g0) b++;
+    if (a >= 0 && b < out.length && out[a].g0 === out[b].g0) r.g0 = out[a].g0;
+  });
+  return out;
+}
+A._bandeaux = p => bandeaux(p);
+
+/* Liste écrite à la main : sans IA, on ne peut pas lire l'écriture, mais on peut repérer les lignes.
+   Chaque ligne de la feuille est découpée en bandeau, affiché au-dessus de sa ligne du tableau :
+   l'enseignant recopie en lisant le bandeau agrandi, sans chercher sa place sur la photo.
+   Méthode : composantes connexes de l'encre (taille d'une lettre), profil horizontal, pics réguliers. */
+function composantes(b, W, H) {
+  const lab = new Int32Array(W * H), pile = new Int32Array(W * H), cs = [];
+  for (let s = 0; s < b.length; s++) {
+    if (!b[s] || lab[s]) continue;
+    const id = cs.length + 1; let n = 0, top = 0, x0 = W, x1 = 0, y0 = H, y1 = 0;
+    pile[top++] = s; lab[s] = id;
+    while (top) {
+      const q = pile[--top], y = (q / W) | 0, x = q - y * W; n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= W) continue;
+          const r = yy * W + xx; if (b[r] && !lab[r]) { lab[r] = id; pile[top++] = r; }
+        }
+      }
+    }
+    cs.push({ x0, x1, y0, y1, n, h: y1 - y0 + 1, w: x1 - x0 + 1 });
+  }
+  return cs;
+}
+function mediane(t) { const a = t.slice().sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; }
+function quantile(t, q) { const a = t.slice().sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.max(0, Math.round(q * (a.length - 1))))] : 0; }
+function reperer(prep) {
+  const { bin: b, W, H } = prep, cs = composantes(b, W, H).filter(c => c.n > 30);
+  const med = mediane(cs.map(c => c.h)); if (!med) return null;
+  const lettres = cs.filter(c => c.h > 0.5 * med && c.h < 4 * med && c.w < 15 * med);
+  // Profil : chaque lettre compte sur toute sa hauteur, puis lissage
+  const prof = new Float64Array(H); lettres.forEach(c => { for (let y = c.y0; y <= c.y1; y++) prof[y]++; });
+  const r = Math.max(1, Math.round(med * 0.3)), lisse = new Float64Array(H);
+  for (let y = 0, s = 0; y < H; y++) { s += prof[y] - (y - 2 * r - 1 >= 0 ? prof[y - 2 * r - 1] : 0); lisse[y - r >= 0 ? y - r : 0] = s / (2 * r + 1); }
+  let max = 0; for (let y = 0; y < H; y++) if (lisse[y] > max) max = lisse[y];
+  // Pics assez marqués (proéminence ≥ 8 % du plus haut), comme scipy.signal.find_peaks
+  const cand = [];
+  for (let y = 1; y < H - 1; y++) {
+    if (!(lisse[y] > 0 && lisse[y] >= lisse[y - 1] && lisse[y] > lisse[y + 1])) continue;
+    let mg = lisse[y], md = lisse[y];
+    for (let j = y - 1; j >= 0 && lisse[j] <= lisse[y]; j--) if (lisse[j] < mg) mg = lisse[j];
+    for (let j = y + 1; j < H && lisse[j] <= lisse[y]; j++) if (lisse[j] < md) md = lisse[j];
+    if (lisse[y] - Math.max(mg, md) >= 0.08 * max) cand.push(y);
+  }
+  cand.sort((a, c) => lisse[c] - lisse[a]);
+  const ecart = Math.max(5, 1.2 * med), pics = [];
+  cand.forEach(y => { if (pics.every(p => Math.abs(p - y) >= ecart)) pics.push(y); });
+  pics.sort((a, c) => a - c);
+  if (pics.length < 2) return null;
+  const pas = mediane(pics.slice(1).map((p, i) => p - pics[i]));
+  // La liste = la plus longue suite de lignes régulièrement espacées (écarte l'écran, le clavier, le bureau…)
+  let best = [0, 0], i0 = 0;
+  for (let i = 1; i <= pics.length; i++) {
+    if (i === pics.length || pics[i] - pics[i - 1] < 0.55 * pas || pics[i] - pics[i - 1] > 1.8 * pas) { if (i - i0 > best[1] - best[0]) best = [i0, i]; i0 = i; }
+  }
+  const lignes = pics.slice(best[0], best[1]);
+  const haut = lignes[0] - pas / 2, bas = lignes[lignes.length - 1] + pas / 2;
+  const xs = lettres.filter(c => { const yc = (c.y0 + c.y1) / 2, xc = (c.x0 + c.x1) / 2; return yc >= haut && yc <= bas && xc > 0.03 * W && xc < 0.97 * W; }).map(c => (c.x0 + c.x1) / 2);
+  const x0 = Math.max(0, Math.round(quantile(xs, 0.02) - 2 * med)), x1 = Math.min(W, Math.round(quantile(xs, 0.98) + 2 * med));
+  return { lignes, pas, x0, x1, med };
+}
+function bandeaux(prep, rep) {
+  rep = rep || reperer(prep); if (!rep) return [];
+  const { lignes, pas, x0, x1 } = rep, couleur = prep.couleur;
+  // Bandeau : la ligne au centre, un peu des voisines, estompées
+  const h = Math.round(1.5 * pas), sortieH = 150, k = sortieH / h;
+  return lignes.map(y => {
+    const c = document.createElement('canvas'); c.width = Math.round((x1 - x0) * k); c.height = sortieH;
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(couleur, x0, Math.round(y - h / 2), x1 - x0, h, 0, 0, c.width, c.height);
+    const f = Math.round(sortieH * 0.2); x.fillStyle = 'rgba(255,255,255,.62)'; x.fillRect(0, 0, c.width, f); x.fillRect(0, sortieH - f, c.width, f);
+    return c.toDataURL('image/jpeg', 0.82);
+  });
+}
 
 /* Transforme le texte lu en lignes { matricule, nom, prénom, groupe } */
 A.lireLignesTexte = function (texte) {
@@ -3039,7 +3284,7 @@ A.photoListe = function (promos) {
   const conseil = () => mode === 'imprimee'
     ? 'Pour une bonne lecture : photo nette et bien éclairée, prise bien en face, la liste remplissant l’image. La photo est lue sur cet appareil et n’est envoyée nulle part.'
     : A.ia ? 'L’écriture à la main est lue par l’IA Claude : la photo lui est envoyée pour la lecture (20 à 40 secondes). Photographiez la feuille entière, bien à plat et éclairée. Les mots douteux sont surlignés en orange.'
-      : 'La lecture de l’écriture à la main se fait avec l’IA Claude, disponible seulement dans la version Claude d’Amphi. Ici, la photo reste affichée à côté du tableau pour recopier la liste rapidement.';
+      : 'L’écriture à la main est lue sur cet appareil, sans compte et sans rien envoyer (la première fois, le lecteur d’écriture se télécharge : environ 36 Mo). Chaque ligne de la photo s’affiche au-dessus de ce qui a été lu ; les cases douteuses sont en orange.';
   A.modal({ title: 'Liste d’étudiants à partir d’une photo', wide: true, html: `
     <div class="cols">
       <label class="field c6"><span>Promotion</span><select class="inp" id="pp">${promos.map(p => `<option value="${p.id}" ${p.id === def ? 'selected' : ''}>${A.esc(A.promoNom(p.id))}</option>`).join('')}</select></label>
@@ -3060,7 +3305,9 @@ A.photoListe = function (promos) {
         lire(root);
         // Dans le fichier : le groupe écrit sur la liste, ou celui choisi ; jamais un groupe tiré au hasard
         const pg = root.querySelector('#pg').value, gDef = pg === 'auto' ? '' : pg;
-        A.exporterExcel([['Matricule', 'Nom', 'Prénom', 'Groupe']].concat(lignes.filter(l => l.nom || l.prenom || l.mat).map(l => [l.mat, l.nom.toUpperCase(), l.prenom, l.g0 || gDef])), `liste-${root.querySelector('#pp').value}.xlsx`, 'Liste');
+        const pleines = lignes.filter(l => l.nom || l.prenom || l.mat), avecMat = pleines.some(l => l.mat);
+        // Liste sans matricule (feuille écrite à la main) : le fichier a seulement Nom, Prénom, Groupe
+        A.exporterExcel([(avecMat ? ['Matricule'] : []).concat(['Nom', 'Prénom', 'Groupe'])].concat(pleines.map(l => (avecMat ? [l.mat] : []).concat([l.nom.toUpperCase(), l.prenom, l.g0 || gDef]))), `liste-${root.querySelector('#pp').value}.xlsx`, 'Liste');
         return false; } },
       { label: 'Importer dans Amphi', cls: 'pri', ic: 'check', onClick: (c, root) => {
         if (!lignes.length) { A.toast('Prenez d’abord la photo de la liste', 'red'); return false; }
@@ -3093,9 +3340,21 @@ A.photoListe = function (promos) {
     if (vueUrl) URL.revokeObjectURL(vueUrl); vueUrl = null; texteLu = ''; redresse = 0;
     if (mode === 'main') {
       if (!A.ia) {
-        lignes = [{ mat: '', nom: '', prenom: '', g0: '', doute: [] }]; source = 'manuel';
-        st.innerHTML = `<div class="callout amber">${A.ic('pen')}<span>Cette version ne peut pas lire l’écriture à la main : recopiez la liste en regardant la photo. La lecture automatique des listes manuscrites se fait dans la version Claude d’Amphi (IA Claude).</span></div>`;
-        afficher(mb); const f = mb.querySelector('#ptab [data-k=nom]'); if (f) f.focus();
+        try {
+          etat('Préparation de la photo…', 0.05);
+          const lu = await lireManuscrit(file, etat);
+          if (lu.length >= 1) {
+            lignes = lu; source = 'pp';
+            const nd = lignes.reduce((n, l) => n + l.doute.length, 0);
+            st.innerHTML = `<div class="callout amber">${A.ic('pen')}<span><b>${lignes.length} étudiant${lignes.length > 1 ? 's' : ''} lu${lignes.length > 1 ? 's' : ''} sur la feuille${nd ? `, ${nd} case${nd > 1 ? 's' : ''} à vérifier` : ''}.</b> L’écriture à la main est difficile à lire : chaque ligne de la photo est affichée au-dessus de ce qui a été lu. Corrigez les cases en orange, puis exportez en Excel.</span></div>`;
+            afficher(mb); st.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+          }
+        } catch (e) { console.warn('lecteur d’écriture', e); }
+        source = 'manuel'; let imgs = [];
+        try { etat('Repérage des lignes de la feuille…', 0.3); await new Promise(r => setTimeout(r, 30)); imgs = bandeaux(await preparer(file)); } catch (e) { imgs = []; }
+        lignes = (imgs.length >= 2 ? imgs : ['']).map(img => ({ mat: '', nom: '', prenom: '', g0: '', doute: [], img }));
+        st.innerHTML = `<div class="callout">${A.ic('pen')}<span>${imgs.length >= 2 ? `<b>${imgs.length} lignes repérées sur la feuille.</b> Chacune est affichée en grand au-dessus de sa ligne du tableau : recopiez le nom, le prénom et le groupe (Entrée passe à la ligne suivante), puis exportez en Excel. Supprimez avec ✕ une ligne qui n’est pas un étudiant (titre, date).` : 'Recopiez la liste en regardant la photo, puis exportez en Excel.'}</span></div>`;
+        afficher(mb); st.scrollIntoView({ behavior: 'smooth', block: 'start' }); const f = mb.querySelector('#ptab [data-k=nom]'); if (f) f.focus({ preventScroll: true });
         return;
       }
       let p = 0.08; etat('Lecture de l’écriture par l’IA Claude…', p);
@@ -3134,7 +3393,7 @@ A.photoListe = function (promos) {
       // Peu de lignes ou lecture très hésitante : c'est sans doute une liste écrite à la main
       const main = lignes.length < 3 || (data.confidence || 0) < 55;
       st.innerHTML = !main ? '' : `<div class="callout amber">${A.ic('alert')}<span style="flex:1">Cette liste semble <b>écrite à la main</b> : le lecteur de cet appareil ne lit bien que les listes imprimées.
-        ${A.ia ? '<button class="btn sm" id="pvers" style="margin-top:8px">Relire avec l’IA (écriture à la main)</button>' : 'Recopiez-la en regardant la photo, ou utilisez la version Claude d’Amphi, qui lit l’écriture à la main.'}</span></div>`;
+        <button class="btn sm" id="pvers" style="margin-top:8px">${A.ia ? 'Relire avec l’IA (écriture à la main)' : 'Passer en mode « Écrite à la main »'}</button></span></div>`;
       const bv = st.querySelector('#pvers'); if (bv) bv.onclick = () => { choisirMode(mb, 'main'); analyserPhoto(mb, file); };
       if (!lignes.length) lignes = [{ mat: '', nom: '', prenom: '', g0: '', doute: [] }];
       afficher(mb);
@@ -3166,28 +3425,42 @@ A.photoListe = function (promos) {
     verifier(mb);
     mb.querySelectorAll('#ptab tbody tr[data-i]').forEach(tr => {
       const l = lignes[+tr.dataset.i]; if (!l) return;
-      tr.children[4].innerHTML = l.err.length ? `<span class="pen" style="font-size:18px">${A.esc(l.err.join(' · '))}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;
-      tr.querySelector('[data-k=g]').placeholder = l.groupe;
+      tr.children[4].innerHTML = controle(l);
+      tr.querySelector('[data-k=g]').placeholder = l.nom || l.prenom || l.mat ? l.groupe : '';
     });
     const c = mb.querySelector('#pres .callout b');
     if (c && source !== 'manuel') c.textContent = bilan();
+  }
+  // Sans matricule sur toute la liste : pas d'erreur rouge à chaque ligne, l'export Excel suffit
+  function controle(l) {
+    if (!l.nom && !l.prenom && !l.mat) return '<span class="hint" style="margin:0">à remplir</span>';
+    const tous = lignes.every(x => !x.mat), err = tous ? l.err.filter(e => e !== 'matricule manquant') : l.err;
+    if (err.length) return `<span class="pen" style="font-size:18px">${A.esc(err.join(' · '))}</span>`;
+    return l.err.length ? `<span class="tag">sans matricule</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`;
+  }
+  function champ(l, k, val, attrs) { return `<input class="inp${(l.doute || []).includes(k) ? ' doute' : ''}" data-k="${k}" value="${A.esc(val)}" ${attrs}${(l.doute || []).includes(k) ? ' title="À vérifier sur la photo"' : ''}>`; }
+  function corps() {
+    return lignes.map((l, i) => (l.img ? `<tr class="pband"><td colspan="6"><div class="pband-in"><img src="${l.img}" alt="Ligne ${i + 1} de la photo"></div></td></tr>` : '') + `<tr data-i="${i}"><td>${champ(l, 'mat', l.mat, 'inputmode="numeric" placeholder="Matricule" style="height:36px;font-size:14px;min-width:120px" aria-label="Matricule"')}</td><td>${champ(l, 'nom', l.nom.toUpperCase(), 'placeholder="Nom" style="height:36px;font-size:14px;min-width:110px" aria-label="Nom"')}</td><td>${champ(l, 'prenom', l.prenom, 'placeholder="Prénom" style="height:36px;font-size:14px;min-width:150px" aria-label="Prénom"')}</td><td>${champ(l, 'g', l.g0 || '', `placeholder="${A.esc(l.nom || l.prenom || l.mat ? l.groupe : '')}" style="height:36px;font-size:14px;width:56px" aria-label="Groupe"`)}</td><td>${controle(l)}</td><td><button class="ib" data-del="${i}" aria-label="Supprimer la ligne" style="width:34px;height:34px">${A.ic('x')}</button></td></tr>`).join('');
   }
   function afficher(mb) {
     verifier(mb);
     const ok = lignes.filter(l => !l.err.length).length, nd = lignes.reduce((n, l) => n + ((l.doute || []).length), 0);
     const res = mb.querySelector('#pres'), pl = n => n > 1 ? 's' : '';
-    const champ = (l, k, val, attrs) => `<input class="inp${(l.doute || []).includes(k) ? ' doute' : ''}" data-k="${k}" value="${A.esc(val)}" ${attrs}${(l.doute || []).includes(k) ? ' title="À vérifier sur la photo"' : ''}>`;
     const entete = source === 'manuel' ? `<b>Recopiez la liste en regardant la photo.</b> Entrée passe à la ligne suivante.`
       : `<b>${bilan()}</b> ${nd ? 'Les cases en orange sont celles où la lecture hésite : comparez-les avec la photo.' : 'Comparez avec la photo : la lecture automatique peut se tromper sur une lettre ou un chiffre.'}`;
-    const sansMat = lignes.length && lignes.every(l => !l.mat) && source !== 'manuel'
+    const sansMat = lignes.length && lignes.every(l => !l.mat) && source !== 'manuel' && !lignes.some(l => l.img)
       ? `<p class="hint" style="margin:8px 0 0">Pas de matricule sur cette liste : l’export Excel marche tel quel ; pour l’importer dans Amphi, ajoutez les matricules.</p>` : '';
-    res.innerHTML = `<div class="cols">
+    const bandes = lignes.some(l => l.img);
+    res.innerHTML = bandes ? `
+      <details style="margin-bottom:10px"><summary style="cursor:pointer;font-size:13.5px">Voir la photo entière</summary><div id="pzoom" style="max-height:520px;overflow:auto;margin-top:8px;border:1px solid var(--line);border-radius:10px"><img src="${photoUrl}" alt="Photo de la liste" style="width:100%;display:block"></div></details>
+      <table class="tbl" id="ptab" style="margin-top:6px"><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Gr.</th><th>Contrôle</th><th></th></tr></thead><tbody>${corps()}</tbody></table>
+      <button class="btn sm" id="padd" style="margin-top:8px">${A.ic('plus')}Ajouter une ligne</button>` : `<div class="cols">
       <div class="c5">${photoUrl ? `<div id="pzoom" style="max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)"><img src="${photoUrl}" alt="Photo de la liste" style="width:100%;display:block"></div>
         <button class="btn sm" id="pz" style="margin-top:8px" aria-pressed="false">${A.ic('search')}Agrandir la photo</button>` : ''}
         ${source === 'lecteur' ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13.5px">Ce que le lecteur a vu</summary>${vueUrl ? `<img src="${vueUrl}" alt="Photo préparée : redressée${redresse ? ` de ${String(Math.abs(redresse)).replace('.', ',')}°` : ''}, en noir et blanc, sans les traits du tableau" style="width:100%;margin:6px 0;border:1px solid var(--line);border-radius:8px;background:#fff">` : ''}<p class="hint" style="margin:4px 0">Photo ${redresse ? `redressée de ${String(Math.abs(redresse)).replace('.', ',')}°, ` : ''}passée en noir et blanc, traits du tableau effacés.</p><pre style="white-space:pre-wrap;font-size:12.5px;max-height:220px;overflow:auto;background:var(--panel);padding:8px;border-radius:8px">${A.esc(texteLu)}</pre></details>` : ''}</div>
       <div class="c7"><div class="callout ${ok === lignes.length && ok && !nd ? '' : 'amber'}">${A.ic(ok === lignes.length && ok && !nd ? 'check' : 'pen')}<span>${entete}</span></div>${sansMat}
         <div class="scroll" style="margin-top:10px;max-height:420px;overflow:auto"><table class="tbl" id="ptab"><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Gr.</th><th>Contrôle</th><th></th></tr></thead><tbody>
-        ${lignes.map((l, i) => `<tr data-i="${i}"><td>${champ(l, 'mat', l.mat, 'inputmode="numeric" style="height:36px;font-size:14px;min-width:120px" aria-label="Matricule"')}</td><td>${champ(l, 'nom', l.nom.toUpperCase(), 'style="height:36px;font-size:14px;min-width:110px" aria-label="Nom"')}</td><td>${champ(l, 'prenom', l.prenom, 'style="height:36px;font-size:14px;min-width:150px" aria-label="Prénom"')}</td><td>${champ(l, 'g', l.g0 || '', `placeholder="${A.esc(l.groupe)}" style="height:36px;font-size:14px;width:56px" aria-label="Groupe"`)}</td><td>${l.err.length ? `<span class="pen" style="font-size:18px">${A.esc(l.err.join(' · '))}</span>` : `<span class="tag blue">${A.ic('check')}OK</span>`}</td><td><button class="ib" data-del="${i}" aria-label="Supprimer la ligne" style="width:34px;height:34px">${A.ic('x')}</button></td></tr>`).join('')}
+        ${corps()}
         </tbody></table></div>
         <button class="btn sm" id="padd" style="margin-top:8px">${A.ic('plus')}Ajouter une ligne</button></div></div>`;
     // Une correction met à jour les contrôles sans redessiner le tableau (le curseur reste en place) ;
@@ -3200,7 +3473,7 @@ A.photoListe = function (promos) {
       inp.addEventListener('change', () => { lire(mb); majStatuts(mb); });
       inp.addEventListener('keydown', e => {
         if (e.key !== 'Enter') return; e.preventDefault();
-        const tr = inp.closest('tr'), suiv = tr.nextElementSibling;
+        const tr = inp.closest('tr'); let suiv = tr.nextElementSibling; while (suiv && !suiv.dataset.i) suiv = suiv.nextElementSibling;
         if (suiv) { const f = suiv.querySelector(`[data-k=${inp.dataset.k}]`); if (f) f.focus(); } else res.querySelector('#padd').click();
       });
     });
